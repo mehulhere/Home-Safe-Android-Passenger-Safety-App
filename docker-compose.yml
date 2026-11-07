@@ -1,0 +1,70 @@
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: routeguard
+      POSTGRES_USER: routeguard
+      POSTGRES_PASSWORD: routeguard
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U routeguard"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  minio:
+    image: minio/minio:latest
+    command: server /data --console-address :9001
+    environment:
+      MINIO_ROOT_USER: routeguard
+      MINIO_ROOT_PASSWORD: replace-me
+    volumes:
+      - evidence-data:/data
+    ports:
+      - "9001:9001"
+
+  minio-init:
+    image: minio/mc:latest
+    depends_on:
+      - minio
+    entrypoint: >
+      /bin/sh -c "
+      until mc alias set local http://minio:9000 routeguard replace-me; do sleep 1; done;
+      mc mb --ignore-existing local/routeguard-evidence;
+      exit 0;"
+
+  migrate:
+    build: ./server
+    command: ["npm", "run", "db:migrate"]
+    env_file: ./server/.env
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  web:
+    build: ./server
+    env_file: ./server/.env
+    depends_on:
+      postgres:
+        condition: service_healthy
+      minio-init:
+        condition: service_completed_successfully
+      migrate:
+        condition: service_completed_successfully
+    ports:
+      - "3000:3000"
+
+  worker:
+    build: ./server
+    command: ["npm", "run", "worker"]
+    env_file: ./server/.env
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+
+volumes:
+  postgres-data:
+  evidence-data:

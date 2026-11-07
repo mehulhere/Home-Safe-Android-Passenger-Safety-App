@@ -1,0 +1,4 @@
+-keep class com.google.mediapipe.** { *; }
+-keepattributes Signature
+-dontwarn com.google.mediapipe.proto.CalculatorProfileProto$CalculatorProfile
+-dontwarn com.google.mediapipe.proto.GraphTemplateProto$CalculatorGraphTemplate
