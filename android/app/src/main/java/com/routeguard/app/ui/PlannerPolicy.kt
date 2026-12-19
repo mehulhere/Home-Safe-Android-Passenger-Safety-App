@@ -24,8 +24,10 @@ object PlannerPolicy {
         val normalizedContactName = contactName.trim()
         val normalizedContactPhone = contactPhone.trim()
         require(normalizedPassengerName.isNotEmpty()) { "Passenger name is required" }
+        require(normalizedPassengerName.length <= 80) { "Passenger name exceeds 80 characters" }
         require(normalizedCountryCode == "IN" || normalizedCountryCode == "US") { "Choose a supported emergency country" }
         require(normalizedContactName.isNotEmpty()) { "Contact name is required" }
+        require(normalizedContactName.length <= 80) { "Contact name exceeds 80 characters" }
         require(e164Pattern.matches(normalizedContactPhone)) { "Use an E.164 number such as +14155552671" }
         return ValidatedSetup(
             passengerName = normalizedPassengerName,

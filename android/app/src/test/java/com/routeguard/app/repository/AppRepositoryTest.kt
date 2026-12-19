@@ -52,6 +52,7 @@ class AppRepositoryTest {
         every { dao.observeSettings() } returns emptyFlow()
         every { dao.observeContacts() } returns emptyFlow()
         every { dao.observeActiveTrip() } returns emptyFlow()
+        coEvery { dao.getActiveTrip() } returns null
         repository = AppRepository(dao, api, authStore)
     }
 
@@ -59,6 +60,7 @@ class AppRepositoryTest {
     fun saveSetupPersistsDataAndRegistersUnregisteredInstallation() = runTest {
         every { authStore.deviceToken } returns null
         every { authStore.installationId } returns "7d136e47-f15c-4b95-a426-b47c93c1b3d2"
+        every { authStore.registrationToken } returns "registration-token"
         every { authStore.deviceToken = any() } just Runs
         coEvery { api.registerDevice(any()) } returns RegisterDeviceResponse("device", "new-token")
         val settings = settings()
@@ -66,11 +68,10 @@ class AppRepositoryTest {
 
         repository.saveSetup(settings, contact)
 
-        coVerify { dao.saveSettings(settings) }
-        coVerify { dao.saveContact(contact) }
+        coVerify { dao.saveSetup(settings, contact) }
         coVerify {
             api.registerDevice(
-                RegisterDeviceRequest("7d136e47-f15c-4b95-a426-b47c93c1b3d2", "Asha"),
+                RegisterDeviceRequest("7d136e47-f15c-4b95-a426-b47c93c1b3d2", "Asha", "registration-token"),
             )
         }
         verify { authStore.deviceToken = "new-token" }
@@ -193,6 +194,19 @@ class AppRepositoryTest {
         assertThat(request.captured.idempotencyKey).isEqualTo("local-trip:early_warning")
         assertThat(request.captured.latitude).isEqualTo(28.61)
         assertThat(request.captured.longitude).isEqualTo(77.20)
+    }
+
+    @Test
+    fun manualAlertCanBeQueuedBeforeAFirstLocationFix() = runTest {
+        val request = slot<AlertRequest>()
+        coEvery { api.sendAlert("server-trip", capture(request)) } returns Response.success(Unit)
+
+        repository.sendAlert(trip(), "emergency", null, null, occurredAtMillis = 0, manual = true)
+
+        assertThat(request.captured.manual).isTrue()
+        assertThat(request.captured.latitude).isNull()
+        assertThat(request.captured.longitude).isNull()
+        assertThat(request.captured.idempotencyKey).isEqualTo("local-trip:emergency")
     }
 
     @Test

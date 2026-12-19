@@ -17,9 +17,11 @@ object RouteGeometry {
     fun distanceToPolylineMetres(point: GeoPoint, polyline: List<GeoPoint>): Double {
         require(polyline.isNotEmpty()) { "Route polyline must contain at least one point" }
         if (polyline.size == 1) return haversineMetres(point, polyline.first())
-        return polyline.zipWithNext().minOf { (start, end) ->
-            distanceToSegmentMetres(point, start, end)
+        var nearest = Double.POSITIVE_INFINITY
+        for (index in 1 until polyline.size) {
+            nearest = min(nearest, distanceToSegmentMetres(point, polyline[index - 1], polyline[index]))
         }
+        return nearest
     }
 
     fun haversineMetres(first: GeoPoint, second: GeoPoint): Double {
@@ -30,7 +32,8 @@ object RouteGeometry {
         val haversine = sin(latitudeDelta / 2) * sin(latitudeDelta / 2) +
             cos(firstLatitude) * cos(secondLatitude) *
             sin(longitudeDelta / 2) * sin(longitudeDelta / 2)
-        return EarthRadiusMetres * 2 * atan2(sqrt(haversine), sqrt(1 - haversine))
+        val bounded = haversine.coerceIn(0.0, 1.0)
+        return EarthRadiusMetres * 2 * atan2(sqrt(bounded), sqrt(1 - bounded))
     }
 
     fun decodePolyline(encoded: String): List<GeoPoint> {
@@ -45,6 +48,9 @@ object RouteGeometry {
             val longitudeResult = decodeValue(encoded, index)
             index = longitudeResult.nextIndex
             longitude += longitudeResult.value
+            require(latitude in -9_000_000..9_000_000 && longitude in -18_000_000..18_000_000) {
+                "Encoded polyline coordinates are out of range"
+            }
             points += GeoPoint(latitude / 1e5, longitude / 1e5)
         }
         return points
@@ -52,19 +58,22 @@ object RouteGeometry {
 
     private fun distanceToSegmentMetres(point: GeoPoint, start: GeoPoint, end: GeoPoint): Double {
         val latitudeReference = ((start.latitude + end.latitude + point.latitude) / 3).toRadians()
-        val startX = start.longitude.toRadians() * cos(latitudeReference) * EarthRadiusMetres
+        val longitudeScale = cos(latitudeReference) * EarthRadiusMetres
+        val endLongitudeDelta = wrapLongitude(end.longitude - start.longitude)
+        val middleLongitudeDelta = endLongitudeDelta / 2
+        val pointLongitudeDelta = middleLongitudeDelta +
+            wrapLongitude(point.longitude - start.longitude - middleLongitudeDelta)
         val startY = start.latitude.toRadians() * EarthRadiusMetres
-        val endX = end.longitude.toRadians() * cos(latitudeReference) * EarthRadiusMetres
+        val endX = endLongitudeDelta.toRadians() * longitudeScale
         val endY = end.latitude.toRadians() * EarthRadiusMetres
-        val pointX = point.longitude.toRadians() * cos(latitudeReference) * EarthRadiusMetres
+        val pointX = pointLongitudeDelta.toRadians() * longitudeScale
         val pointY = point.latitude.toRadians() * EarthRadiusMetres
-        val segmentX = endX - startX
         val segmentY = endY - startY
-        val squaredLength = segmentX * segmentX + segmentY * segmentY
+        val squaredLength = endX * endX + segmentY * segmentY
         if (squaredLength == 0.0) return haversineMetres(point, start)
-        val projection = ((pointX - startX) * segmentX + (pointY - startY) * segmentY) / squaredLength
+        val projection = (pointX * endX + (pointY - startY) * segmentY) / squaredLength
         val clamped = min(1.0, max(0.0, projection))
-        val nearestX = startX + clamped * segmentX
+        val nearestX = clamped * endX
         val nearestY = startY + clamped * segmentY
         val xDelta = pointX - nearestX
         val yDelta = pointY - nearestY
@@ -79,14 +88,17 @@ object RouteGeometry {
         var index = startIndex
         var byte: Int
         do {
-            require(index < encoded.length) { "Malformed encoded polyline" }
+            require(index < encoded.length && shift <= 25) { "Malformed encoded polyline" }
             byte = encoded[index++].code - 63
+            require(byte in 0..63) { "Malformed encoded polyline" }
             result = result or ((byte and 0x1f) shl shift)
             shift += 5
         } while (byte >= 0x20)
         val value = if (result and 1 != 0) (result shr 1).inv() else result shr 1
         return DecodedValue(value, index)
     }
+
+    private fun wrapLongitude(degrees: Double): Double = (degrees + 540.0) % 360.0 - 180.0
 
     private fun Double.toRadians(): Double = this * PI / 180.0
 }

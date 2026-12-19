@@ -94,8 +94,8 @@ fun RouteGuardApp(
     authenticateAndStop: () -> Unit,
 ) {
     when {
-        settings == null || contacts.isEmpty() -> SetupScreen(suggestedCountry, saveSetup)
         activeTrip != null -> ActiveTripScreen(activeTrip, callNow, sendManualAlert, authenticateAndStop)
+        settings == null || contacts.isEmpty() -> SetupScreen(suggestedCountry, planner.error, planner.savingSetup, saveSetup)
         !hasPermissions -> PermissionScreen(requestPermissions)
         else -> PlannerScreen(
             planner = planner,
@@ -113,6 +113,8 @@ fun RouteGuardApp(
 @Composable
 private fun SetupScreen(
     suggestedCountry: String,
+    error: String?,
+    saving: Boolean,
     saveSetup: (String, String, String, String) -> Unit,
 ) {
     var passengerName by remember { mutableStateOf("") }
@@ -126,7 +128,7 @@ private fun SetupScreen(
         ) {
             Icon(Icons.Default.Security, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(48.dp))
             Text("Set up RouteGuard", style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold)
-            Text("Your route and ordinary trip location stay on this phone. Contacts receive data only during a configured alert.")
+            Text("Starting a trip shares its route and destination with the service. Ordinary location readings stay on this phone. Contacts receive incident information when an alert is sent.")
             OutlinedTextField(passengerName, { passengerName = it }, label = { Text("Passenger name") }, modifier = Modifier.fillMaxWidth())
             Text("Emergency country", fontWeight = FontWeight.SemiBold)
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -142,8 +144,10 @@ private fun SetupScreen(
                 modifier = Modifier.fillMaxWidth(),
             )
             Text("Ending a protected trip requires biometrics or your device PIN. RouteGuard does not store that credential.")
+            error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             Button(
                 onClick = { saveSetup(passengerName, country, contactName, contactPhone) },
+                enabled = !saving,
                 modifier = Modifier.fillMaxWidth().height(56.dp),
             ) { Text("Save safety setup") }
         }
@@ -284,7 +288,8 @@ private fun ActiveTripScreen(
     sendManualAlert: () -> Unit,
     authenticateAndStop: () -> Unit,
 ) {
-    val alarm = trip.state !in setOf("ArmedOnRoute", "SuspectedDeviation")
+    val trackingFailed = trip.state == "TrackingFailure"
+    val alarm = trip.state !in setOf("ArmedOnRoute", "SuspectedDeviation", "TrackingFailure")
     val background = if (alarm) Color(0xFF3B0707) else MaterialTheme.colorScheme.background
     Column(
         Modifier.fillMaxSize().background(background).padding(24.dp),
@@ -292,11 +297,16 @@ private fun ActiveTripScreen(
     ) {
         Icon(Icons.Default.Security, contentDescription = null, tint = if (alarm) Color(0xFFFF7676) else MaterialTheme.colorScheme.primary, modifier = Modifier.size(52.dp))
         Text(
-            if (alarm) "Safety escalation active" else "Protection active",
+            when {
+                trackingFailed -> "Trip tracking unavailable"
+                alarm -> "Safety escalation active"
+                else -> "Protection active"
+            },
             style = MaterialTheme.typography.headlineLarge,
             fontWeight = FontWeight.Bold,
         )
         Text("Destination: ${trip.destinationLabel}", style = MaterialTheme.typography.titleMedium)
+        if (trackingFailed) Text("End this trip and start protection again after restoring precise location access.")
         StatusCard("Current state", trip.state)
         StatusCard(
             "Vehicle speed",

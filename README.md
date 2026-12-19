@@ -27,7 +27,7 @@ These times start **after deviation is confirmed**, rather than after the first 
 | `T+20s` | Enter the final stop-verification stage. |
 | `T+25s` | Queue the emergency SMS, increase photo-analysis frequency, announce emergency calling, and open the configured number in Android's system dialer. |
 
-During escalation, speed below 5 km/h must span five seconds to confirm a stop. When speed is unavailable, the state machine uses displacement below 10 metres across the stop window. A confirmed stop silences the alarm and produces a distinct vibration and announcement. Subsequent reported movement re-arms escalation using the original alarm timeline. Returning to the route after the alarm begins does not dismiss it.
+During escalation, speed below 5 km/h must span five seconds to confirm a stop. When speed is unavailable, the state machine uses displacement below 10 metres across the stop window. A confirmed stop silences the alarm and produces a distinct vibration and announcement. Subsequent speed or displacement can re-arm escalation using the original alarm timeline. Returning to the route after the alarm begins does not dismiss it.
 
 **Emergency calling opens the dialer; the passenger must complete the call.** The app does not automatically connect a call to police or verify that a call connected.
 
@@ -205,7 +205,7 @@ The API avoids proxying photo bytes: the phone uploads directly to storage. Each
 - **Offline behavior:** once a trip starts, route detection, alarms, and stop logic run locally. Alert, event, and photo workers wait for connectivity and retry failures. Initial registration, route lookup, and trip creation require the backend. There is no direct-device SMS fallback.
 - **Retention:** no automatic evidence deletion occurs, and local encrypted files remain after upload. An authenticated endpoint deletes selected server evidence; a complete in-app evidence-management screen is not implemented. Avoid storage lifecycle rules if evidence must remain indefinitely.
 - **Sharing:** emergency SMS includes `/e/<shareToken>`. Anyone holding that link can view the latest uploaded location and up to 100 recent evidence entries. Refresh the page for new data. Object read/upload URLs expire after five minutes; trip share tokens currently have no expiry mechanism.
-- **Authentication and retries:** APIs use per-installation bearer tokens stored as peppered hashes on the server. Incident operations check trip ownership. Client identifiers provide request-level idempotency. An SMS job retry can still repeat a message to a contact if an earlier attempt partially succeeded.
+- **Authentication and retries:** APIs use per-installation bearer tokens stored as peppered hashes on the server. Incident operations check trip ownership. Client identifiers provide request-level idempotency. SMS retries skip recipients whose provider acceptance was recorded, and a timeout or interruption before recording acceptance can still lead to a repeat message.
 
 ## API overview
 
@@ -214,17 +214,17 @@ Paths are relative to the server origin. All `/api/v1` endpoints require `Author
 | Method | Path | Purpose |
 | --- | --- | --- |
 | `GET` | `/api/v1/health` | Database health and server time. |
-| `POST` | `/api/v1/devices/register` | Register an installation or rotate its token. |
+| `POST` | `/api/v1/devices/register` | Register an installation or retry with the same registration credential. |
 | `GET` | `/api/v1/places/search?q=...` | Search destinations through Google Places. |
 | `POST` | `/api/v1/routes` | Compute driving routes with optional waypoints. |
 | `POST` | `/api/v1/trips` | Create or retry a trip registration with contacts. |
-| `POST` | `/api/v1/trips/{tripId}/events` | Store an incident event and update the trip location. |
-| `POST` | `/api/v1/trips/{tripId}/alerts` | Queue an `early_warning` or `emergency` SMS job. |
+| `POST` | `/api/v1/trips/{tripId}/events` | Store an incident event and update the trip location when the event is newer. |
+| `POST` | `/api/v1/trips/{tripId}/alerts` | Queue an `early_warning` or `emergency` SMS job. A manual emergency alert can omit location when GPS has supplied no fix. |
 | `POST` | `/api/v1/trips/{tripId}/evidence/presign` | Register metadata and obtain an upload URL. |
 | `DELETE` | `/api/v1/evidence/{evidenceId}` | Delete an owned server evidence object and row. |
 | `GET` | `/e/{shareToken}` | Render incident location and photos using the share token. |
 
-Request shapes are defined in Android's [`ApiModels.kt`](android/app/src/main/java/com/routeguard/app/network/ApiModels.kt) and validated by the server handlers.
+Request shapes are defined in Android's [`ApiModels.kt`](android/app/src/main/java/com/routeguard/app/network/ApiModels.kt) and validated by the server handlers. Apply database migrations and upgrade the API before distributing an updated Android app. Older installed apps can keep their registered device token. A legacy installation that lost its original token cannot retry registration against the same installation ID without its credential.
 
 ## Tests and build artifacts
 

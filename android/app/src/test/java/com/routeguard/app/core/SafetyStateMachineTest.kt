@@ -261,6 +261,31 @@ class SafetyStateMachineTest {
         assertThat(machine.tick(30_000, moving = true).state).isEqualTo(SafetyState.EmergencyEscalation)
     }
 
+    @Test
+    fun speedlessDisplacementAfterAConfirmedStopRearmsTheAlarm() {
+        val machine = confirmedMachine()
+        machine.accept(fix(at = 6_000, longitude = 77.2100, speedMps = null))
+        machine.accept(fix(at = 11_000, longitude = 77.2100, speedMps = null))
+        assertThat(machine.snapshot.state).isEqualTo(SafetyState.StoppedAfterAlarm)
+
+        val moved = machine.accept(fix(at = 13_000, longitude = 77.2102, speedMps = null))
+
+        assertThat(moved.state).isEqualTo(SafetyState.ConfirmedDeviationAlarm)
+        assertThat(moved.effects).contains(SafetyEffect.StartAlarm)
+    }
+
+    @Test
+    fun invalidCoordinatesAndNegativeAccuracyDoNotReplaceTrustedFix() {
+        val machine = SafetyStateMachine(route)
+        val accepted = fix(at = 1_000, longitude = 77.2090)
+        machine.accept(accepted)
+
+        assertThat(machine.accept(fix(at = 2_000, longitude = 77.2090, accuracy = -1.0)).latestFix)
+            .isSameInstanceAs(accepted)
+        assertThat(machine.accept(fix(at = 3_000, longitude = Double.NaN)).latestFix)
+            .isSameInstanceAs(accepted)
+    }
+
     private fun confirmedMachine(): SafetyStateMachine {
         return SafetyStateMachine(route).also {
             it.accept(fix(at = 0, longitude = 77.2100))

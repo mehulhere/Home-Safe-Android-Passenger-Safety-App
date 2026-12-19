@@ -30,6 +30,16 @@ class AuthStoreTest {
     }
 
     @Test
+    fun registrationTokenSurvivesRetryWithoutAuthenticatingRequestsBeforeRegistration() {
+        val first = AuthStore(context).registrationToken
+        val second = AuthStore(context)
+
+        assertThat(first).matches("[A-Za-z0-9_-]{43}")
+        assertThat(second.registrationToken).isEqualTo(first)
+        assertThat(second.deviceToken).isNull()
+    }
+
+    @Test
     fun deviceTokenCanBeStoredReplacedAndCleared() {
         val store = AuthStore(context)
         assertThat(store.deviceToken).isNull()

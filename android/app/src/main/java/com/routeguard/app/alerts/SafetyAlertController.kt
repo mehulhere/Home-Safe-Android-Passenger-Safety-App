@@ -1,6 +1,7 @@
 package com.routeguard.app.alerts
 
 import android.app.PendingIntent
+import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.media.AudioAttributes
@@ -13,6 +14,7 @@ import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
 import android.speech.tts.TextToSpeech
+import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import com.routeguard.app.MainActivity
 import com.routeguard.app.tracking.TripTrackingService
@@ -20,7 +22,7 @@ import java.util.Locale
 
 class SafetyAlertController(private val context: Context) : TextToSpeech.OnInitListener {
     private val audioManager = context.getSystemService(AudioManager::class.java)
-    private val toneGenerator = ToneGenerator(AudioManager.STREAM_ALARM, 100)
+    private val toneGenerator = runCatching { ToneGenerator(AudioManager.STREAM_ALARM, 100) }.getOrNull()
     private val textToSpeech = TextToSpeech(context, this)
     private val vibrator: Vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
         context.getSystemService(VibratorManager::class.java).defaultVibrator
@@ -50,12 +52,12 @@ class SafetyAlertController(private val context: Context) : TextToSpeech.OnInitL
 
     fun startAlarm() {
         requestAudioFocus()
-        toneGenerator.startTone(ToneGenerator.TONE_CDMA_ALERT_CALL_GUARD, 10_000)
+        toneGenerator?.startTone(ToneGenerator.TONE_CDMA_ALERT_CALL_GUARD, 10_000)
         vibrateAlarm()
     }
 
     fun repeatAlarmTone() {
-        toneGenerator.startTone(ToneGenerator.TONE_CDMA_ALERT_CALL_GUARD, 5_000)
+        toneGenerator?.startTone(ToneGenerator.TONE_CDMA_ALERT_CALL_GUARD, 5_000)
     }
 
     fun speak(message: String, flush: Boolean = true) {
@@ -83,17 +85,10 @@ class SafetyAlertController(private val context: Context) : TextToSpeech.OnInitL
     }
 
     fun stopAlarm() {
-        toneGenerator.stopTone()
+        toneGenerator?.stopTone()
         vibrator.cancel()
         textToSpeech.stop()
         abandonAudioFocus()
-    }
-
-    fun openDialer(number: String) {
-        context.startActivity(
-            Intent(Intent.ACTION_DIAL, Uri.parse("tel:$number"))
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-        )
     }
 
     fun notification(state: String, alarm: Boolean, emergencyNumber: String) =
@@ -113,7 +108,9 @@ class SafetyAlertController(private val context: Context) : TextToSpeech.OnInitL
             .addAction(
                 android.R.drawable.ic_menu_call,
                 "Call $emergencyNumber",
-                servicePendingIntent(TripTrackingService.ActionCallNow),
+                PendingIntent.getActivity(
+                    context, 11, dialerIntent(emergencyNumber), PendingIntent.FLAG_IMMUTABLE,
+                ),
             )
             .addAction(
                 android.R.drawable.ic_dialog_alert,
@@ -125,7 +122,7 @@ class SafetyAlertController(private val context: Context) : TextToSpeech.OnInitL
     fun release() {
         stopAlarm()
         textToSpeech.shutdown()
-        toneGenerator.release()
+        toneGenerator?.release()
     }
 
     private fun vibrateAlarm() {
@@ -163,6 +160,21 @@ class SafetyAlertController(private val context: Context) : TextToSpeech.OnInitL
         } else {
             @Suppress("DEPRECATION")
             audioManager.abandonAudioFocus(null)
+        }
+    }
+
+    companion object {
+        private fun dialerIntent(number: String) = Intent(Intent.ACTION_DIAL, Uri.parse("tel:$number"))
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+
+        internal fun openDialer(context: Context, number: String) {
+            try {
+                context.startActivity(dialerIntent(number))
+            } catch (_: ActivityNotFoundException) {
+                Toast.makeText(context, "No phone dialer is available. Emergency number $number.", Toast.LENGTH_LONG).show()
+            } catch (_: SecurityException) {
+                Toast.makeText(context, "Open the phone app and dial $number.", Toast.LENGTH_LONG).show()
+            }
         }
     }
 }

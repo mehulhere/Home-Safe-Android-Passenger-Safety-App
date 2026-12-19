@@ -75,4 +75,16 @@ class RouteGeometryTest {
         assertThat(RouteGeometry.decodePolyline("")).isEmpty()
         assertThrows(IllegalArgumentException::class.java) { RouteGeometry.decodePolyline("_") }
     }
+
+    @Test
+    fun segmentCrossingDateLineUsesTheShortPath() {
+        val route = listOf(GeoPoint(0.0, 179.999), GeoPoint(0.0, -179.999))
+        assertThat(RouteGeometry.distanceToPolylineMetres(GeoPoint(0.0, -180.0), route)).isLessThan(1.0)
+        assertThat(RouteGeometry.distanceToPolylineMetres(GeoPoint(0.0, 0.0), route)).isGreaterThan(19_000_000.0)
+    }
+
+    @Test
+    fun polylineDecoderRejectsCharactersOutsideTheEncoding() {
+        assertThrows(IllegalArgumentException::class.java) { RouteGeometry.decodePolyline("!?") }
+    }
 }

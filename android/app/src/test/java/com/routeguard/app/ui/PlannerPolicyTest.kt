@@ -38,6 +38,18 @@ class PlannerPolicyTest {
     }
 
     @Test
+    fun `setup enforces the name limits used when creating a trip`() {
+        val limit = "a".repeat(80)
+        assertThat(PlannerPolicy.validateSetup(limit, "US", limit, "+14155552671").passengerName).isEqualTo(limit)
+        assertThrows(IllegalArgumentException::class.java) {
+            PlannerPolicy.validateSetup(limit + "a", "US", "Contact", "+14155552671")
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            PlannerPolicy.validateSetup("Passenger", "US", limit + "a", "+14155552671")
+        }
+    }
+
+    @Test
     fun `setup accepts E164 boundary lengths and rejects unsafe phone formats`() {
         assertThat(PlannerPolicy.validateSetup("A", "US", "B", "+12345678").contactPhone).isEqualTo("+12345678")
         assertThat(PlannerPolicy.validateSetup("A", "US", "B", "+123456789012345").contactPhone)

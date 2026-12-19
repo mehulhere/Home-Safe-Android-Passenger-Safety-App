@@ -8,8 +8,8 @@ object EmergencyCountryDetector {
     fun suggestedCountry(context: Context): String {
         val telephony = context.getSystemService(TelephonyManager::class.java)
         return EmergencyNumberResolver.resolveCountry(
-            telephony.networkCountryIso,
-            telephony.simCountryIso,
+            telephony?.networkCountryIso,
+            telephony?.simCountryIso,
             Locale.getDefault().country,
         )
     }

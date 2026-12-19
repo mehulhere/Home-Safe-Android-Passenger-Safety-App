@@ -38,9 +38,8 @@ class RouteGuardDaoTest {
         assertThat(dao.getSettings()).isNull()
         val original = settings("Asha")
         val replacement = settings("Anika")
-        dao.saveSettings(original)
+        dao.saveSetup(original, contact("z", "Zara", "+919000000001"))
         dao.saveSettings(replacement)
-        dao.saveContact(contact("z", "Zara", "+919000000001"))
         dao.saveContact(contact("a", "Aman", "+919000000002"))
 
         assertThat(dao.observeSettings().first()).isEqualTo(replacement)
@@ -75,6 +74,8 @@ class RouteGuardDaoTest {
         assertThat(updated.latestSpeedMetresPerSecond).isEqualTo(4.0)
 
         dao.endTrip(trip.id, 9_000)
+        dao.updateTripState(trip.id, "EmergencyEscalation", 28.8, 77.4, 8.0)
+        dao.endTrip(trip.id, 10_000)
         assertThat(dao.getActiveTrip()).isNull()
         assertThat(dao.getTrip(trip.id)!!.state).isEqualTo("Ended")
         assertThat(dao.getTrip(trip.id)!!.endedAtEpochMillis).isEqualTo(9_000)

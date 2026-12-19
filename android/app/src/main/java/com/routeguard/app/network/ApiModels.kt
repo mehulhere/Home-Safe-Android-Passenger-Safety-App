@@ -6,7 +6,11 @@ import kotlinx.serialization.Serializable
 data class CoordinateDto(val latitude: Double, val longitude: Double)
 
 @Serializable
-data class RegisterDeviceRequest(val installationId: String, val displayName: String? = null)
+data class RegisterDeviceRequest(
+    val installationId: String,
+    val displayName: String? = null,
+    val registrationToken: String? = null,
+)
 
 @Serializable
 data class RegisterDeviceResponse(val deviceId: String, val token: String)
@@ -87,9 +91,10 @@ data class TripEventRequest(
 data class AlertRequest(
     val stage: String,
     val idempotencyKey: String,
-    val latitude: Double,
-    val longitude: Double,
+    val latitude: Double?,
+    val longitude: Double?,
     val localTime: String,
+    val manual: Boolean = false,
 )
 
 @Serializable

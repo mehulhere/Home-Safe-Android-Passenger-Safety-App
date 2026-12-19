@@ -19,7 +19,7 @@ import androidx.work.WorkManager
 import com.routeguard.app.core.LocationFix
 import com.routeguard.app.data.EvidenceEntity
 import com.routeguard.app.data.RouteGuardDao
-import com.routeguard.app.network.RouteGuardApi
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -32,15 +32,22 @@ import java.util.concurrent.Executors
 class IncidentEvidenceController(
     private val context: Context,
     private val dao: RouteGuardDao,
-    private val api: RouteGuardApi,
     private val onCameraForegroundRequired: () -> Unit,
+    private val onFailure: (Exception) -> Unit,
 ) {
+    @Volatile
     private var activeTripId: String? = null
+    @Volatile
     private var latestFix: LocationFix? = null
+    @Volatile
     private var emergencyMode = false
+    private var stopped = false
     private var cameraProvider: ProcessCameraProvider? = null
+    private var imageAnalysis: ImageAnalysis? = null
+    private val mainExecutor = ContextCompat.getMainExecutor(context)
     private val analysisExecutor = Executors.newSingleThreadExecutor()
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val captureJobs = SupervisorJob()
+    private val scope = CoroutineScope(captureJobs + Dispatchers.IO)
     private var detector: PersonDetector? = null
     private val cipher = EvidenceCipher()
     private val capturePolicy = EvidenceCapturePolicy()
@@ -50,10 +57,15 @@ class IncidentEvidenceController(
     }
 
     fun start(tripId: String) {
-        if (activeTripId != null) return
+        if (stopped || activeTripId != null) return
         activeTripId = tripId
-        onCameraForegroundRequired()
-        bindCamera()
+        try {
+            onCameraForegroundRequired()
+            bindCamera()
+        } catch (error: RuntimeException) {
+            stop()
+            onFailure(error)
+        }
     }
 
     fun setEmergencyMode(enabled: Boolean) {
@@ -61,40 +73,54 @@ class IncidentEvidenceController(
     }
 
     fun stop() {
+        if (stopped) return
+        stopped = true
         activeTripId = null
-        cameraProvider?.unbindAll()
-        detector?.close()
-        detector = null
+        imageAnalysis?.let { analysis ->
+            analysis.clearAnalyzer()
+            cameraProvider?.unbind(analysis)
+        }
+        analysisExecutor.execute {
+            detector?.close()
+            detector = null
+        }
         analysisExecutor.shutdown()
+        captureJobs.complete()
     }
 
     private fun bindCamera() {
-        val owner = context as? LifecycleOwner ?: return
+        val owner = context as LifecycleOwner
         val future = ProcessCameraProvider.getInstance(context)
         future.addListener({
-            val provider = future.get()
-            cameraProvider = provider
-            val analysis = ImageAnalysis.Builder()
-                .setTargetResolution(Size(640, 480))
-                .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
-                .build()
-            analysis.setAnalyzer(analysisExecutor, ::analyze)
-            provider.unbindAll()
-            provider.bindToLifecycle(owner, CameraSelector.DEFAULT_BACK_CAMERA, analysis)
-        }, ContextCompat.getMainExecutor(context))
+            if (!stopped) {
+                try {
+                    val provider = future.get()
+                    cameraProvider = provider
+                    val analysis = ImageAnalysis.Builder()
+                        .setTargetResolution(Size(640, 480))
+                        .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                        .build()
+                    imageAnalysis = analysis
+                    analysis.setAnalyzer(analysisExecutor, ::analyze)
+                    provider.bindToLifecycle(owner, CameraSelector.DEFAULT_BACK_CAMERA, analysis)
+                } catch (error: Exception) {
+                    stop()
+                    onFailure(error)
+                }
+            }
+        }, mainExecutor)
     }
 
     private fun analyze(image: ImageProxy) {
-        val now = android.os.SystemClock.elapsedRealtime()
-        if (!capturePolicy.shouldAnalyze(now, emergencyMode)) {
-            image.close()
-            return
-        }
         try {
+            val now = android.os.SystemClock.elapsedRealtime()
+            if (activeTripId == null || !capturePolicy.shouldAnalyze(now, emergencyMode)) return
             val bitmap = image.toBitmap().rotate(image.imageInfo.rotationDegrees)
             val personDetector = detector ?: PersonDetector(context).also { detector = it }
             val confidence = personDetector.highestPersonConfidence(bitmap) ?: return
             queueEvidence(bitmap, confidence.toDouble())
+        } catch (error: RuntimeException) {
+            failCapture(error)
         } finally {
             image.close()
         }
@@ -103,38 +129,54 @@ class IncidentEvidenceController(
     private fun queueEvidence(bitmap: Bitmap, confidence: Double) {
         val tripId = activeTripId ?: return
         val fix = latestFix ?: return
+        val capturedAt = System.currentTimeMillis()
         scope.launch {
-            val bytes = ByteArrayOutputStream().use { stream ->
-                bitmap.compress(Bitmap.CompressFormat.JPEG, 72, stream)
-                stream.toByteArray()
+            try {
+                val bytes = ByteArrayOutputStream().use { stream ->
+                    check(bitmap.compress(Bitmap.CompressFormat.JPEG, 72, stream)) { "Evidence JPEG encoding failed" }
+                    stream.toByteArray()
+                }
+                val id = UUID.randomUUID().toString()
+                val file = File(context.filesDir, "evidence/$tripId/$id.rge")
+                cipher.encrypt(bytes, file)
+                dao.saveEvidence(
+                    EvidenceEntity(
+                        id = id,
+                        tripId = tripId,
+                        encryptedFilePath = file.absolutePath,
+                        capturedAtEpochMillis = capturedAt,
+                        latitude = fix.point.latitude,
+                        longitude = fix.point.longitude,
+                        personConfidence = confidence,
+                        byteSize = bytes.size,
+                        uploadState = "pending",
+                        serverEvidenceId = null,
+                        lastError = null,
+                    ),
+                )
+                val request = OneTimeWorkRequestBuilder<EvidenceUploadWorker>()
+                    .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
+                    .setInputData(Data.Builder().putString(EvidenceUploadWorker.EvidenceIdKey, id).build())
+                    .build()
+                WorkManager.getInstance(context).enqueueUniqueWork(
+                    "evidence-$id",
+                    ExistingWorkPolicy.KEEP,
+                    request,
+                )
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                failCapture(error)
             }
-            val id = UUID.randomUUID().toString()
-            val file = File(context.filesDir, "evidence/$tripId/$id.rge")
-            cipher.encrypt(bytes, file)
-            dao.saveEvidence(
-                EvidenceEntity(
-                    id = id,
-                    tripId = tripId,
-                    encryptedFilePath = file.absolutePath,
-                    capturedAtEpochMillis = System.currentTimeMillis(),
-                    latitude = fix.point.latitude,
-                    longitude = fix.point.longitude,
-                    personConfidence = confidence,
-                    byteSize = bytes.size,
-                    uploadState = "pending",
-                    serverEvidenceId = null,
-                    lastError = null,
-                ),
-            )
-            val request = OneTimeWorkRequestBuilder<EvidenceUploadWorker>()
-                .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
-                .setInputData(Data.Builder().putString(EvidenceUploadWorker.EvidenceIdKey, id).build())
-                .build()
-            WorkManager.getInstance(context).enqueueUniqueWork(
-                "evidence-$id",
-                ExistingWorkPolicy.KEEP,
-                request,
-            )
+        }
+    }
+
+    private fun failCapture(error: Exception) {
+        mainExecutor.execute {
+            if (!stopped) {
+                stop()
+                onFailure(error)
+            }
         }
     }
 

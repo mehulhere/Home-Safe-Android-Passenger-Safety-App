@@ -4,6 +4,7 @@ import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import androidx.room.Transaction
 import androidx.room.Update
 import kotlinx.coroutines.flow.Flow
 
@@ -26,6 +27,12 @@ interface RouteGuardDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun saveContact(contact: TrustedContactEntity)
+
+    @Transaction
+    suspend fun saveSetup(settings: SettingsEntity, contact: TrustedContactEntity) {
+        saveSettings(settings)
+        saveContact(contact)
+    }
 
     @Query("delete from trusted_contacts where id = :id")
     suspend fun deleteContact(id: String)
@@ -51,10 +58,10 @@ interface RouteGuardDao {
     @Query("update active_trips set serverTripId = :serverTripId where id = :tripId")
     suspend fun setServerTripId(tripId: String, serverTripId: String)
 
-    @Query("update active_trips set state = :state, latestLatitude = :latitude, latestLongitude = :longitude, latestSpeedMetresPerSecond = :speed where id = :tripId")
+    @Query("update active_trips set state = :state, latestLatitude = :latitude, latestLongitude = :longitude, latestSpeedMetresPerSecond = :speed where id = :tripId and endedAtEpochMillis is null")
     suspend fun updateTripState(tripId: String, state: String, latitude: Double?, longitude: Double?, speed: Double?)
 
-    @Query("update active_trips set endedAtEpochMillis = :endedAt, state = 'Ended' where id = :tripId")
+    @Query("update active_trips set endedAtEpochMillis = :endedAt, state = 'Ended' where id = :tripId and endedAtEpochMillis is null")
     suspend fun endTrip(tripId: String, endedAt: Long)
 
     @Insert(onConflict = OnConflictStrategy.IGNORE)

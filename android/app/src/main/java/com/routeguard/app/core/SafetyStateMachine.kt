@@ -54,9 +54,13 @@ class SafetyStateMachine(
             SafetyState.FinalWarning,
             SafetyState.FinalStopVerification,
             -> updateStopWindow(fix, previousFix, effects)
-            SafetyState.EmergencyEscalation,
-            SafetyState.StoppedAfterAlarm,
-            -> Unit
+            SafetyState.StoppedAfterAlarm -> {
+                val moving = fix.speedMetresPerSecond?.let { it >= StopSpeedMetresPerSecond }
+                    ?: stopAnchor?.let { RouteGeometry.haversineMetres(it, fix.point) >= StopDisplacementMetres }
+                    ?: false
+                if (moving) resumeAlarm(effects)
+            }
+            SafetyState.EmergencyEscalation -> Unit
         }
 
         return publish(fix, effects, distance, corridor)
@@ -67,12 +71,7 @@ class SafetyStateMachine(
         if (moving) {
             stopWindow = null
             stopAnchor = null
-            if (state == SafetyState.StoppedAfterAlarm) {
-                state = SafetyState.ConfirmedDeviationAlarm
-                effects += SafetyEffect.StartAlarm
-                effects += SafetyEffect.SpeakStopRequest
-                effects += SafetyEffect.StrongVibration
-            }
+            if (state == SafetyState.StoppedAfterAlarm) resumeAlarm(effects)
         }
         val alarmElapsed = alarmAtMillis?.let { nowMillis - it } ?: 0
         if (state == SafetyState.ConfirmedDeviationAlarm && alarmElapsed >= FinalWarningAtMillis) {
@@ -90,6 +89,15 @@ class SafetyStateMachine(
             effects += SafetyEffect.OpenEmergencyDialer
         }
         return publish(previousAcceptedFix, effects)
+    }
+
+    private fun resumeAlarm(effects: MutableSet<SafetyEffect>) {
+        stopWindow = null
+        stopAnchor = null
+        state = SafetyState.ConfirmedDeviationAlarm
+        effects += SafetyEffect.StartAlarm
+        effects += SafetyEffect.SpeakStopRequest
+        effects += SafetyEffect.StrongVibration
     }
 
     private fun updateStopWindow(
@@ -133,7 +141,9 @@ class SafetyStateMachine(
     }
 
     private fun isEligible(fix: LocationFix): Boolean =
-        fix.ageMillis <= MaximumFixAgeMillis && fix.accuracyMetres <= MaximumAccuracyMetres
+        fix.ageMillis in 0..MaximumFixAgeMillis && fix.accuracyMetres in 0.0..MaximumAccuracyMetres &&
+            fix.point.latitude in -90.0..90.0 && fix.point.longitude in -180.0..180.0 &&
+            (fix.speedMetresPerSecond?.let { it.isFinite() && it >= 0.0 } ?: true)
 
     private fun isImpossibleJump(fix: LocationFix): Boolean {
         val previous = previousAcceptedFix ?: return false

@@ -5,9 +5,18 @@ enum class MotionEvent { None, Stopped, Moving }
 class VehicleMotionDetector {
     private var stoppedCandidateAt: Long? = null
     private var stoppedAnnounced = false
+    private var lastSpeedAtMillis: Long? = null
 
     fun accept(elapsedRealtimeMillis: Long, speedMetresPerSecond: Double?): MotionEvent {
-        if (speedMetresPerSecond == null) return MotionEvent.None
+        if (speedMetresPerSecond == null) {
+            stoppedCandidateAt = null
+            return MotionEvent.None
+        }
+        val lastSpeedAt = lastSpeedAtMillis
+        lastSpeedAtMillis = elapsedRealtimeMillis
+        if (lastSpeedAt != null && elapsedRealtimeMillis - lastSpeedAt > StopConfirmationMillis) {
+            stoppedCandidateAt = null
+        }
         if (speedMetresPerSecond >= StopThresholdMetresPerSecond) {
             stoppedCandidateAt = null
             return if (stoppedAnnounced) {

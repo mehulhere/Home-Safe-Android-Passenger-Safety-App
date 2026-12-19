@@ -9,6 +9,8 @@ import androidx.activity.viewModels
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.fragment.app.FragmentActivity
@@ -18,10 +20,14 @@ import com.routeguard.app.ui.RouteGuardViewModel
 
 class MainActivity : FragmentActivity() {
     private val viewModel by viewModels<RouteGuardViewModel>()
+    private var criticalPermissionsGranted by mutableStateOf(false)
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
-    ) { viewModel.refreshOrigin() }
+    ) {
+        criticalPermissionsGranted = hasCriticalPermissions()
+        viewModel.refreshOrigin()
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -37,7 +43,7 @@ class MainActivity : FragmentActivity() {
                     activeTrip = activeTrip,
                     planner = planner,
                     suggestedCountry = EmergencyCountryDetector.suggestedCountry(this),
-                    hasPermissions = hasCriticalPermissions(),
+                    hasPermissions = criticalPermissionsGranted,
                     requestPermissions = ::requestCriticalPermissions,
                     saveSetup = viewModel::saveSetup,
                     searchPlaces = viewModel::searchPlaces,
@@ -53,6 +59,13 @@ class MainActivity : FragmentActivity() {
                 )
             }
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        val granted = hasCriticalPermissions()
+        if (granted && !criticalPermissionsGranted) viewModel.refreshOrigin()
+        criticalPermissionsGranted = granted
     }
 
     private fun requestCriticalPermissions() {

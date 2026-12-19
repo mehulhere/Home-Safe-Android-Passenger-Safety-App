@@ -31,6 +31,16 @@ class VehicleMotionDetectorTest {
     }
 
     @Test
+    fun missingSpeedAndLongGapsRestartPartialStopConfirmation() {
+        val detector = VehicleMotionDetector()
+        detector.accept(0, 0.0)
+        detector.accept(1_000, null)
+        assertThat(detector.accept(5_000, 0.0)).isEqualTo(MotionEvent.None)
+        assertThat(detector.accept(11_000, 0.0)).isEqualTo(MotionEvent.None)
+        assertThat(detector.accept(16_000, 0.0)).isEqualTo(MotionEvent.Stopped)
+    }
+
+    @Test
     fun exactlyFiveKmphCountsAsMoving() {
         val detector = VehicleMotionDetector()
         detector.accept(0, 0.0)
