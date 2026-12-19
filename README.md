@@ -10,7 +10,7 @@ This repository contains the native Android app, backend API, SMS worker, and a 
 2. Grant precise location, camera, and notification permissions. Camera permission is requested during setup; capture starts only after confirmed deviation.
 3. Search for a destination and select the exact driving route. Long-press the map to add up to 10 must-pass waypoints.
 4. Tap **Begin protected trip** while the app is open. Monitoring runs in a foreground service with an ongoing notification.
-5. Use **Call now** or **Alert contacts** for manual escalation. Ending protection requires a hold gesture followed by biometrics or the phone's device credential.
+5. Use **Call now** or **Alert contacts** for manual escalation. **Send alert now** also works from the tracking-failure notification if precise location is unavailable. Ending protection requires a hold gesture followed by biometrics or the phone's device credential. Android 9 and 10 use the device credential directly.
 
 The app suggests a country from network, SIM, or locale information, but only India and the United States are supported. Confirm the selection before travel.
 
@@ -220,7 +220,7 @@ Paths are relative to the server origin. All `/api/v1` endpoints require `Author
 | `POST` | `/api/v1/trips` | Create or retry a trip registration with contacts. |
 | `POST` | `/api/v1/trips/{tripId}/events` | Store an incident event and update the trip location when the event is newer. |
 | `POST` | `/api/v1/trips/{tripId}/alerts` | Queue an `early_warning` or `emergency` SMS job. A manual emergency alert can omit location when GPS has supplied no fix. |
-| `POST` | `/api/v1/trips/{tripId}/evidence/presign` | Register metadata and obtain an upload URL. |
+| `POST` | `/api/v1/trips/{tripId}/evidence/presign` | Register metadata and obtain an upload URL. The PUT must match the declared content type and byte length. Changing either on a retry returns HTTP 409. |
 | `DELETE` | `/api/v1/evidence/{evidenceId}` | Delete an owned server evidence object and row. |
 | `GET` | `/e/{shareToken}` | Render incident location and photos using the share token. |
 

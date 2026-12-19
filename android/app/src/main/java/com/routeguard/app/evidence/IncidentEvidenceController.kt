@@ -24,7 +24,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
-import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.Executors
@@ -117,8 +116,8 @@ class IncidentEvidenceController(
             if (activeTripId == null || !capturePolicy.shouldAnalyze(now, emergencyMode)) return
             val bitmap = image.toBitmap().rotate(image.imageInfo.rotationDegrees)
             val personDetector = detector ?: PersonDetector(context).also { detector = it }
-            val confidence = personDetector.highestPersonConfidence(bitmap) ?: return
-            queueEvidence(bitmap, confidence.toDouble())
+            val photo = personDetector.capture(bitmap) ?: return
+            queueEvidence(photo)
         } catch (error: RuntimeException) {
             failCapture(error)
         } finally {
@@ -126,19 +125,15 @@ class IncidentEvidenceController(
         }
     }
 
-    private fun queueEvidence(bitmap: Bitmap, confidence: Double) {
+    private fun queueEvidence(photo: PersonPhoto) {
         val tripId = activeTripId ?: return
         val fix = latestFix ?: return
         val capturedAt = System.currentTimeMillis()
         scope.launch {
             try {
-                val bytes = ByteArrayOutputStream().use { stream ->
-                    check(bitmap.compress(Bitmap.CompressFormat.JPEG, 72, stream)) { "Evidence JPEG encoding failed" }
-                    stream.toByteArray()
-                }
                 val id = UUID.randomUUID().toString()
                 val file = File(context.filesDir, "evidence/$tripId/$id.rge")
-                cipher.encrypt(bytes, file)
+                cipher.encrypt(photo.bytes, file)
                 dao.saveEvidence(
                     EvidenceEntity(
                         id = id,
@@ -147,8 +142,8 @@ class IncidentEvidenceController(
                         capturedAtEpochMillis = capturedAt,
                         latitude = fix.point.latitude,
                         longitude = fix.point.longitude,
-                        personConfidence = confidence,
-                        byteSize = bytes.size,
+                        personConfidence = photo.confidence,
+                        byteSize = photo.bytes.size,
                         uploadState = "pending",
                         serverEvidenceId = null,
                         lastError = null,

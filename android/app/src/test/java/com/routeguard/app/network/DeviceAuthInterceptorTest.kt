@@ -35,6 +35,15 @@ class DeviceAuthInterceptorTest {
     }
 
     @Test
+    fun `presigned uploads on the API origin never receive the device token`() {
+        val request = Request.Builder()
+            .url("https://$apiHost/storage/trips/photo.jpg?X-Amz-Signature=test")
+            .build()
+
+        assertThat(intercept(request, token = "device-secret").header("Authorization")).isNull()
+    }
+
+    @Test
     fun `does not send device token to a different port on the API hostname`() {
         val request = Request.Builder().url("https://$apiHost:8443/upload").build()
 

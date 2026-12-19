@@ -16,6 +16,7 @@ class DeviceAuthInterceptor(
             request.url.scheme != apiBaseUrl.scheme ||
             request.url.host != apiBaseUrl.host ||
             request.url.port != apiBaseUrl.port ||
+            !request.url.encodedPath.startsWith("${apiBaseUrl.encodedPath}api/v1/") ||
             request.url.encodedPath.endsWith("/devices/register")
         ) {
             request

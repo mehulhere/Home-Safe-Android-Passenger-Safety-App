@@ -18,11 +18,11 @@ describe("evidence object storage", () => {
   });
 
   it("creates five-minute content-type-bound upload URLs", async () => {
-    await expect(createEvidenceUploadUrl("trips/one/photo.jpg", "image/jpeg"))
+    await expect(createEvidenceUploadUrl("trips/one/photo.jpg", "image/jpeg", 12345))
       .resolves.toBe("https://signed.test/object");
     const command = mocks.signedUrl.mock.calls[0][1];
-    expect(command.input).toMatchObject({ Key: "trips/one/photo.jpg", ContentType: "image/jpeg" });
-    expect(mocks.signedUrl.mock.calls[0][2]).toEqual({ expiresIn: 300 });
+    expect(command.input).toMatchObject({ Key: "trips/one/photo.jpg", ContentType: "image/jpeg", ContentLength: 12345 });
+    expect(mocks.signedUrl.mock.calls[0][2]).toMatchObject({ expiresIn: 300 });
   });
 
   it("creates five-minute read URLs", async () => {

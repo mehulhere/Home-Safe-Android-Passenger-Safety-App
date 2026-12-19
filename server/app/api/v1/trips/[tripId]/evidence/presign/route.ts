@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { requireDevice } from "@/src/lib/auth";
 import { sql } from "@/src/lib/db";
-import { handleRouteError, readJson } from "@/src/lib/http";
+import { handleRouteError, jsonError, readJson } from "@/src/lib/http";
 import { createEvidenceUploadUrl } from "@/src/lib/storage";
 import { requireOwnedTrip } from "@/src/lib/trips";
 import { enforceRateLimit } from "@/src/lib/rate-limit";
@@ -40,9 +40,11 @@ export async function POST(request: NextRequest, context: { params: Promise<{ tr
         ${body.byteSize}, ${body.personConfidence}, ${body.capturedAt}, ${body.latitude}, ${body.longitude}
       )
       on conflict (trip_id, client_evidence_id) do update set updated_at = now()
+      where evidence.content_type = excluded.content_type and evidence.byte_size = excluded.byte_size
       returning id, object_key
     `;
-    const uploadUrl = await createEvidenceUploadUrl(rows[0].object_key, body.contentType);
+    if (!rows[0]) return jsonError("Evidence upload parameters changed", 409);
+    const uploadUrl = await createEvidenceUploadUrl(rows[0].object_key, body.contentType, body.byteSize);
     return NextResponse.json({ evidenceId: rows[0].id, uploadUrl, objectKey: rows[0].object_key }, { status: 201 });
   } catch (error) {
     return handleRouteError(error);

@@ -92,7 +92,7 @@ class TripTrackingService : LifecycleService() {
         super.onStartCommand(intent, flags, startId)
         when (intent?.action) {
             ActionCallNow -> startOrRestoreTrip { SafetyAlertController.openDialer(this, it.emergencyNumber) }
-            ActionSendAlertNow -> startOrRestoreTrip { sendManualAlert() }
+            ActionSendAlertNow -> startOrRestoreTrip(::sendManualAlert)
             else -> startOrRestoreTrip()
         }
         return Service.START_STICKY
@@ -109,18 +109,17 @@ class TripTrackingService : LifecycleService() {
         super.onDestroy()
     }
 
-    private fun startOrRestoreTrip(afterReady: ((ActiveTripEntity) -> Unit)? = null) {
+    private fun startOrRestoreTrip(onTripLoaded: ((ActiveTripEntity) -> Unit)? = null) {
         lifecycleScope.launch {
             startupMutex.withLock {
-                activeTrip?.let {
-                    afterReady?.invoke(it)
-                    return@withLock
-                }
-                val trip = container.database.dao().getActiveTrip()
+                val trip = activeTrip ?: container.database.dao().getActiveTrip()
                 if (trip == null) {
                     stopSelf()
                     return@withLock
                 }
+                // The tracking-failure notification must work even when GPS cannot be restarted.
+                onTripLoaded?.invoke(trip)
+                if (activeTrip != null) return@withLock
                 try {
                     check(ContextCompat.checkSelfPermission(this@TripTrackingService, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED) {
                         "Precise location permission is missing"
@@ -138,7 +137,6 @@ class TripTrackingService : LifecycleService() {
                 gpsHealthMonitor.start(SystemClock.elapsedRealtime())
                 requestLocationUpdates()
                 startTicker()
-                afterReady?.invoke(trip)
             }
         }
     }
@@ -357,8 +355,7 @@ class TripTrackingService : LifecycleService() {
         AlertDeliveryWorker.enqueue(this, trip.id, stage, fix.point.latitude, fix.point.longitude)
     }
 
-    private fun sendManualAlert() {
-        val trip = activeTrip ?: return
+    private fun sendManualAlert(trip: ActiveTripEntity) {
         val point = latestFix?.point
         AlertDeliveryWorker.enqueue(
             this, trip.id, "emergency", point?.latitude ?: trip.latestLatitude,

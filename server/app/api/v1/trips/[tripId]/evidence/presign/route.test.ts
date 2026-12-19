@@ -39,7 +39,7 @@ describe("POST /trips/:tripId/evidence/presign", () => {
       uploadUrl: "https://signed.test/upload",
       objectKey: "trips/trip/evidence.jpg",
     });
-    expect(mocks.uploadUrl).toHaveBeenCalledWith("trips/trip/evidence.jpg", "image/jpeg");
+    expect(mocks.uploadUrl).toHaveBeenCalledWith("trips/trip/evidence.jpg", "image/jpeg", body.byteSize);
     expect(mocks.enforce).toHaveBeenCalledWith("evidence:device", 120, 60_000);
   });
 
@@ -47,7 +47,13 @@ describe("POST /trips/:tripId/evidence/presign", () => {
     mocks.sql.mockResolvedValue([{ id: "existing", object_key: "trips/trip/existing.webp" }]);
     const response = await POST(request({ ...body, contentType: "image/webp" }), context());
     expect((await response.json()).objectKey).toBe("trips/trip/existing.webp");
-    expect(mocks.uploadUrl).toHaveBeenCalledWith("trips/trip/existing.webp", "image/webp");
+    expect(mocks.uploadUrl).toHaveBeenCalledWith("trips/trip/existing.webp", "image/webp", body.byteSize);
+  });
+
+  it("does not sign a retry that conflicts with the recorded file type or length", async () => {
+    mocks.sql.mockResolvedValue([]);
+    expect((await POST(request(body), context())).status).toBe(409);
+    expect(mocks.uploadUrl).not.toHaveBeenCalled();
   });
 
   it("rejects oversized, non-person, or unsupported evidence", async () => {
