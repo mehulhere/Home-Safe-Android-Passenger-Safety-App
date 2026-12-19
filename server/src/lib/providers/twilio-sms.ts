@@ -3,7 +3,7 @@ import { env } from "../env";
 import type { SmsProvider } from "./sms";
 
 export class TwilioSmsProvider implements SmsProvider {
-  private readonly client = twilio(env.TWILIO_ACCOUNT_SID, env.TWILIO_AUTH_TOKEN);
+  private readonly client = twilio(env.TWILIO_ACCOUNT_SID, env.TWILIO_AUTH_TOKEN, { timeout: 20_000 });
 
   async send(request: { to: string; body: string }) {
     if (!env.TWILIO_FROM_NUMBER) throw new Error("TWILIO_FROM_NUMBER is required");

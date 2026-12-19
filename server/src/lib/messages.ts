@@ -1,9 +1,10 @@
 export type AlertMessageInput = {
   passengerName: string;
-  mapLink: string;
+  mapLink?: string;
   destination: string;
   localTime: string;
   trackingLink?: string;
+  manual?: boolean;
 };
 
 export function earlyWarningMessage(input: AlertMessageInput) {
@@ -12,5 +13,8 @@ export function earlyWarningMessage(input: AlertMessageInput) {
 
 export function emergencyMessage(input: AlertMessageInput) {
   const tracking = input.trackingLink ? ` Live trip and evidence: ${input.trackingLink}.` : "";
-  return `ROUTEGUARD EMERGENCY: ${input.passengerName}'s vehicle did not stop after an off-route safety alarm. Emergency calling has been opened on their phone. Current location: ${input.mapLink}. Trip destination: ${input.destination}.${tracking} Time: ${input.localTime}.`;
+  const reason = input.manual
+    ? `${input.passengerName} requested help during a protected trip.`
+    : `${input.passengerName}'s vehicle did not stop after an off-route safety alarm.`;
+  return `ROUTEGUARD EMERGENCY: ${reason} Please check on them and call emergency services if needed. Latest known location: ${input.mapLink ?? "unavailable"}. Trip destination: ${input.destination}.${tracking} Time: ${input.localTime}.`;
 }

@@ -39,7 +39,7 @@ describe("Twilio SMS provider", () => {
       providerMessageId: "SM123",
       status: "accepted",
     });
-    expect(mocks.factory).toHaveBeenCalledWith("AC_test", "secret");
+    expect(mocks.factory).toHaveBeenCalledWith("AC_test", "secret", { timeout: 20_000 });
     expect(mocks.create).toHaveBeenCalledWith({
       to: "+14155552671",
       from: "+14155550000",

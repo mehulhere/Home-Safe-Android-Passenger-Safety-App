@@ -61,9 +61,21 @@ describe("POST /trips/:tripId/alerts", () => {
     expect(response.status).toBe(202);
   });
 
+  it("queues a manual emergency alert before the phone has a location", async () => {
+    mocks.sql.mockResolvedValue([{ id: "job" }]);
+    const response = await POST(request({
+      stage: "emergency", idempotencyKey: "trip:emergency", localTime: body.localTime, manual: true,
+    }), context());
+    expect(response.status).toBe(202);
+    expect(mocks.sql.mock.calls[0].slice(1)).toContainEqual(expect.stringContaining("Asha requested help"));
+    expect(mocks.sql.mock.calls[0].slice(1)).toContainEqual(expect.stringContaining("location: unavailable"));
+  });
+
   it("rejects unsupported stages and unsafe coordinates", async () => {
     expect((await POST(request({ ...body, stage: "police_called" }), context())).status).toBe(400);
     expect((await POST(request({ ...body, latitude: 100 }), context())).status).toBe(400);
+    expect((await POST(request({ ...body, latitude: undefined, stage: "emergency", manual: true }), context())).status).toBe(400);
+    expect((await POST(request({ ...body, manual: true }), context())).status).toBe(400);
     expect(mocks.sql).not.toHaveBeenCalled();
   });
 });

@@ -3,7 +3,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { requireDevice } from "@/src/lib/auth";
 import { env } from "@/src/lib/env";
-import { handleRouteError, jsonError } from "@/src/lib/http";
+import { handleRouteError, jsonError, readJson } from "@/src/lib/http";
 import { enforceRateLimit } from "@/src/lib/rate-limit";
 
 export const runtime = "nodejs";
@@ -23,7 +23,7 @@ export async function POST(request: NextRequest) {
   try {
     const device = await requireDevice(request);
     enforceRateLimit("routes:" + device.id, 60, 60 * 1000);
-    const body = schema.parse(await request.json());
+    const body = schema.parse(await readJson(request));
     if (!env.GOOGLE_MAPS_SERVER_API_KEY) return jsonError("Google Maps server key is not configured", 503);
 
     const response = await fetch("https://routes.googleapis.com/directions/v2:computeRoutes", {

@@ -25,7 +25,12 @@ const job: ClaimedJob = {
   stage: "emergency",
   message_body: "Emergency",
   attempts: 0,
+  provider_result: null,
 };
+
+const first = { id: "one", phone_number_e164: "+14155550100" };
+const second = { id: "two", phone_number_e164: "+14155550200" };
+const claimed = [{ id: job.id }];
 
 describe("alert worker", () => {
   beforeEach(() => {
@@ -54,8 +59,8 @@ describe("alert worker", () => {
 
   it("sends to every opted-in contact and marks the job sent", async () => {
     mocks.sql
-      .mockResolvedValueOnce([{ phone_number_e164: "+14155550100" }, { phone_number_e164: "+14155550200" }])
-      .mockResolvedValueOnce([]);
+      .mockResolvedValue(claimed)
+      .mockResolvedValueOnce([first, second]);
     mocks.send
       .mockResolvedValueOnce({ providerMessageId: "one", status: "accepted" })
       .mockResolvedValueOnce({ providerMessageId: "two", status: "accepted" });
@@ -63,32 +68,65 @@ describe("alert worker", () => {
     await processJob(job);
 
     expect(mocks.send).toHaveBeenCalledTimes(2);
-    expect(mocks.sql.json).toHaveBeenCalledWith([
-      { providerMessageId: "one", status: "accepted" },
-      { providerMessageId: "two", status: "accepted" },
+    expect(mocks.sql.json).toHaveBeenNthCalledWith(1, [
+      { providerMessageId: "one", status: "accepted", contactId: first.id },
     ]);
-    expect(mocks.sql).toHaveBeenCalledTimes(2);
+    expect(mocks.sql.json).toHaveBeenNthCalledWith(2, [
+      { providerMessageId: "two", status: "accepted", contactId: second.id },
+    ]);
+    expect(mocks.sql.mock.lastCall?.slice(1)).toContain("sent");
+  });
+
+  it("continues past a failed recipient and skips earlier successes on retry", async () => {
+    mocks.sql.mockResolvedValue(claimed).mockResolvedValueOnce([first, second]);
+    mocks.send
+      .mockRejectedValueOnce(new Error("provider offline for one contact"))
+      .mockResolvedValueOnce({ providerMessageId: "second", status: "accepted" });
+
+    await processJob(job);
+
+    expect(mocks.send).toHaveBeenCalledTimes(2);
+    const receipts = mocks.sql.json.mock.calls[0][0] as NonNullable<ClaimedJob["provider_result"]>;
+    expect(mocks.sql.mock.lastCall?.slice(1)).toContain("pending");
+    expect(receipts).toMatchObject([{ contactId: second.id }]);
+
+    mocks.sql.mockResolvedValueOnce([first, second]);
+    mocks.send.mockClear().mockResolvedValueOnce({ providerMessageId: "first", status: "accepted" });
+
+    await processJob({ ...job, attempts: 1, provider_result: receipts });
+
+    expect(mocks.send).toHaveBeenCalledOnce();
+    expect(mocks.send).toHaveBeenCalledWith({ to: first.phone_number_e164, body: job.message_body });
+    expect(mocks.sql.mock.lastCall?.slice(1)).toContain("sent");
+  });
+
+  it("does not send after losing its lease", async () => {
+    mocks.sql.mockResolvedValueOnce([first]).mockResolvedValueOnce([]);
+
+    await processJob(job);
+
+    expect(mocks.send).not.toHaveBeenCalled();
   });
 
   it("requeues provider failures with exponential backoff", async () => {
-    mocks.sql.mockResolvedValueOnce([{ phone_number_e164: "+14155550100" }]).mockResolvedValueOnce([]);
+    mocks.sql.mockResolvedValueOnce([first]).mockResolvedValueOnce(claimed).mockResolvedValueOnce([]);
     mocks.send.mockRejectedValue(new Error("provider offline"));
 
     await processJob(job);
 
-    const updateValues = mocks.sql.mock.calls[1].slice(1);
+    const updateValues = mocks.sql.mock.calls[2].slice(1);
     expect(updateValues).toContain("pending");
     expect(updateValues).toContain(10);
     expect(updateValues).toContain("provider offline");
   });
 
   it("marks the fifth failed attempt terminal and caps backoff", async () => {
-    mocks.sql.mockResolvedValueOnce([{ phone_number_e164: "+14155550100" }]).mockResolvedValueOnce([]);
+    mocks.sql.mockResolvedValueOnce([first]).mockResolvedValueOnce(claimed).mockResolvedValueOnce([]);
     mocks.send.mockRejectedValue("offline");
 
     await processJob({ ...job, attempts: 4 });
 
-    const updateValues = mocks.sql.mock.calls[1].slice(1);
+    const updateValues = mocks.sql.mock.calls[2].slice(1);
     expect(updateValues).toContain("failed");
     expect(updateValues).toContain(160);
     expect(updateValues).toContain("offline");

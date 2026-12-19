@@ -3,7 +3,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { requireDevice } from "@/src/lib/auth";
 import { sql } from "@/src/lib/db";
-import { handleRouteError } from "@/src/lib/http";
+import { handleRouteError, readJson } from "@/src/lib/http";
 import { createShareToken } from "@/src/lib/security";
 import { enforceRateLimit } from "@/src/lib/rate-limit";
 
@@ -43,7 +43,7 @@ export async function POST(request: NextRequest) {
   try {
     const device = await requireDevice(request);
     enforceRateLimit("trips:" + device.id, 30, 24 * 60 * 60 * 1000);
-    const body = schema.parse(await request.json());
+    const body = schema.parse(await readJson(request));
     const shareToken = createShareToken();
     const trip = await sql.begin(async (transaction) => {
       const rows = await transaction<{ id: string; share_token: string }[]>`
@@ -56,10 +56,15 @@ export async function POST(request: NextRequest) {
           ${body.destination.latitude}, ${body.destination.longitude}, ${body.encodedPolyline},
           ${body.countryCode}, ${body.emergencyNumber}, ${shareToken}
         )
-        on conflict (device_id, client_trip_id) do update
-        set updated_at = now()
+        on conflict (device_id, client_trip_id) do nothing
         returning id, share_token
       `;
+      if (rows.length === 0) {
+        const existing = await transaction<{ id: string; share_token: string }[]>`
+          select id, share_token from trips where device_id = ${device.id} and client_trip_id = ${body.clientTripId}
+        `;
+        return existing[0];
+      }
       for (const item of body.contacts) {
         const contacts = await transaction<{ id: string }[]>`
           insert into contacts (device_id, display_name, phone_number_e164)

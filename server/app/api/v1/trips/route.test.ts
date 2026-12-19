@@ -71,6 +71,17 @@ describe("POST /trips", () => {
     expect(response.status).toBe(201);
   });
 
+  it("does not rewrite contact preferences when the same client trip is retried", async () => {
+    mocks.transaction.mockResolvedValueOnce([]).mockResolvedValueOnce([{ id: "trip", share_token: "share" }]);
+    mocks.sql.begin.mockImplementation(async (callback: (transaction: typeof mocks.transaction) => unknown) => callback(mocks.transaction));
+
+    const response = await POST(request(body));
+
+    expect(response.status).toBe(201);
+    expect(await response.json()).toEqual({ tripId: "trip", shareToken: "share" });
+    expect(mocks.transaction).toHaveBeenCalledTimes(2);
+  });
+
   it("rejects country and emergency-number mismatches", async () => {
     const response = await POST(request({ ...body, emergencyNumber: "911" }));
     expect(response.status).toBe(400);

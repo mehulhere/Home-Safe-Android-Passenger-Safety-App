@@ -5,6 +5,15 @@ export function jsonError(message: string, status: number, details?: unknown) {
   return NextResponse.json({ error: message, details }, { status });
 }
 
+export async function readJson(request: Request): Promise<unknown> {
+  try {
+    return await request.json();
+  } catch (error) {
+    if (error instanceof SyntaxError) throw new AuthError("Malformed JSON body", 400);
+    throw error;
+  }
+}
+
 export function handleRouteError(error: unknown) {
   if (error instanceof ZodError) {
     return jsonError("Invalid request", 400, error.flatten());

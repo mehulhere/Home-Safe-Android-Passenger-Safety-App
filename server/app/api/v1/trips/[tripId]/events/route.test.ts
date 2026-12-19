@@ -37,13 +37,16 @@ describe("POST /trips/:tripId/events", () => {
     const response = await POST(request(body), context());
     expect(response.status).toBe(202);
     expect(await response.json()).toEqual({ accepted: true });
-    expect(mocks.sql).toHaveBeenCalledTimes(2);
+    expect(mocks.sql).toHaveBeenCalledOnce();
     expect(mocks.sql.json).toHaveBeenCalledWith({ state: "alarm" });
     expect(mocks.enforce).toHaveBeenCalledWith("events:device", 300, 60_000);
   });
 
   it("accepts missing speed and battery readings", async () => {
     expect((await POST(request({ ...body, speedMetresPerSecond: null, batteryPercent: null }), context())).status).toBe(202);
+    const { speedMetresPerSecond, batteryPercent, ...withoutReadings } = body;
+    expect((await POST(request(withoutReadings), context())).status).toBe(202);
+    expect(mocks.sql.mock.calls[1].slice(1)).toEqual(expect.arrayContaining([null]));
   });
 
   it("rejects invalid telemetry before database writes", async () => {

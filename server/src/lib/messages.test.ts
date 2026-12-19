@@ -16,9 +16,10 @@ describe("alert messages", () => {
     expect(message.toLowerCase()).not.toContain("police called");
   });
 
-  it("states only that emergency calling was opened", () => {
+  it("asks recipients to act without claiming that the dialer opened", () => {
     const message = emergencyMessage(input);
-    expect(message).toContain("Emergency calling has been opened");
+    expect(message).toContain("call emergency services if needed");
+    expect(message).not.toContain("Emergency calling has been opened");
     expect(message).toContain(input.trackingLink);
     expect(message).not.toContain("Police have been called");
   });

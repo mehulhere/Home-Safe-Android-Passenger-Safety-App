@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { requireDevice } from "@/src/lib/auth";
 import { sql } from "@/src/lib/db";
-import { handleRouteError } from "@/src/lib/http";
+import { handleRouteError, readJson } from "@/src/lib/http";
 import { createEvidenceUploadUrl } from "@/src/lib/storage";
 import { requireOwnedTrip } from "@/src/lib/trips";
 import { enforceRateLimit } from "@/src/lib/rate-limit";
@@ -27,7 +27,7 @@ export async function POST(request: NextRequest, context: { params: Promise<{ tr
     enforceRateLimit("evidence:" + device.id, 120, 60 * 1000);
     const { tripId } = await context.params;
     await requireOwnedTrip(tripId, device.id);
-    const body = schema.parse(await request.json());
+    const body = schema.parse(await readJson(request));
     const evidenceId = randomUUID();
     const extension = body.contentType === "image/webp" ? "webp" : "jpg";
     const objectKey = `trips/${tripId}/${evidenceId}.${extension}`;

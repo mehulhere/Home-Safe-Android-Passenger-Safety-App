@@ -38,4 +38,4 @@ export DEVICE_TOKEN_PEPPER="integration-test-pepper-value"
 export SMS_PROVIDER="console"
 export APP_BASE_URL="https://routeguard.test"
 
-npx vitest run --config vitest.integration.config.mts
+node node_modules/vitest/vitest.mjs run --config vitest.integration.config.mts

@@ -13,7 +13,7 @@ describe("POST /devices/register", () => {
     mocks.ip.mockClear();
   });
 
-  it("registers an installation and returns the raw token only once", async () => {
+  it("registers legacy installations with a generated token", async () => {
     mocks.sql.mockResolvedValue([{ id: "device-id" }]);
     const response = await POST(new Request("https://test/api/v1/devices/register", {
       method: "POST",
@@ -36,6 +36,16 @@ describe("POST /devices/register", () => {
       body: JSON.stringify({ installationId: "7d136e47-f15c-4b95-a426-b47c93c1b3d2" }),
     }));
     expect(response.status).toBe(201);
+  });
+
+  it("refuses to change the credential of an existing installation", async () => {
+    mocks.sql.mockResolvedValue([]);
+    const response = await POST(new Request("https://test/api/v1/devices/register", {
+      method: "POST",
+      body: JSON.stringify({ installationId: "7d136e47-f15c-4b95-a426-b47c93c1b3d2" }),
+    }));
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({ error: "Installation is already registered" });
   });
 
   it("rejects malformed installation identifiers", async () => {

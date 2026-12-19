@@ -12,9 +12,9 @@ export default async function EvidencePage({ params }: { params: Promise<{ share
     destination_label: string;
     latest_latitude: number | null;
     latest_longitude: number | null;
-    updated_at: Date;
+    latest_location_at: Date | null;
   }[]>`
-    select id, passenger_name, destination_label, latest_latitude, latest_longitude, updated_at
+    select id, passenger_name, destination_label, latest_latitude, latest_longitude, latest_location_at
     from trips where share_token = ${shareToken} limit 1
   `;
   if (!trips[0]) notFound();
@@ -42,7 +42,7 @@ export default async function EvidencePage({ params }: { params: Promise<{ share
             Latest location: <a href={`https://maps.google.com/?q=${trip.latest_latitude},${trip.latest_longitude}`}>Open map</a>
           </p>
         ) : <p>No location update has been uploaded yet.</p>}
-        <p>Last updated: {trip.updated_at.toISOString()}</p>
+        {trip.latest_location_at && <p>Location recorded: {trip.latest_location_at.toISOString()}</p>}
         <h2>Incident evidence</h2>
         {evidence.length ? (
           <div className="evidence-grid">

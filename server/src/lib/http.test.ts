@@ -1,9 +1,16 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { describe, expect, it, vi } from "vitest";
-import { AuthError, handleRouteError, jsonError } from "./http";
+import { AuthError, handleRouteError, jsonError, readJson } from "./http";
 
 describe("HTTP error handling", () => {
+  it("parses JSON bodies and identifies malformed JSON as a client error", async () => {
+    await expect(readJson(new Request("https://test", { method: "POST", body: '{"ok":true}' })))
+      .resolves.toEqual({ ok: true });
+    await expect(readJson(new Request("https://test", { method: "POST", body: '{' })))
+      .rejects.toMatchObject({ status: 400, message: "Malformed JSON body" });
+  });
+
   it("serializes explicit errors and details", async () => {
     const response = jsonError("Nope", 409, { reason: "duplicate" });
     expect(response).toBeInstanceOf(NextResponse);
