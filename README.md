@@ -53,6 +53,8 @@ Stream tests cover stale fixes, accuracy spikes, jumps, stutters, tunnel recover
 
 ## Architecture
 
+[High-level design](docs/HLD.md) · [Low-level design](docs/LLD.md)
+
 ```text
 Android app
   ├─ Google Maps SDK: route display and selection
