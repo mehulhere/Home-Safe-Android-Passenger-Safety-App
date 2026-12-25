@@ -1,8 +1,17 @@
 # Home Safe
 
-Home Safe is an Android passenger-safety app with a self-hosted Next.js/Node.js backend. Before departure, the passenger selects an expected driving route. The phone monitors that route, sounds an alarm after a confirmed deviation, asks the driver to stop, and escalates to trusted-contact SMS alerts and the emergency dialer.
+Home Safe is an Android passenger safety app. Pick the route you expect the driver to follow before the trip. The phone checks your location against that route, asks the driver to stop after a confirmed deviation and alerts trusted contacts if it cannot confirm a stop.
 
-This repository contains the native Android app, backend API, SMS worker, and a browser page for incident location and photos. A PWA route monitor is planned; it is not implemented.
+## What happens during an incident
+
+1. **Check the route.** A Kotlin foreground service compares GPS readings with the selected route. It adjusts the allowed distance for GPS accuracy and rejects stale readings and implausible jumps. A single bad reading cannot trigger an alarm.
+2. **Ask the driver to stop.** After a sustained deviation, the phone sounds an alarm, vibrates and speaks a stop request. It checks for a stop using speed or changes in position.
+3. **Capture evidence.** CameraX supplies frames to MediaPipe for on-device person detection. The app encrypts qualifying photos locally and queues them for upload.
+4. **Alert contacts.** If the app cannot confirm a stop, it queues SMS alerts. The emergency message links to a browser page with the latest uploaded location and incident photos. The app opens the emergency dialer and the passenger confirms the call.
+
+**Connectivity matters.** Route setup needs a network connection. Once the trip is armed, route checks and local alarms run on the phone. SMS requests and photo uploads require connectivity. Contacts can only see information that has reached the server.
+
+[Route decisions](android/app/src/main/java/com/routeguard/app/core/SafetyStateMachine.kt) · [Person detection](android/app/src/main/java/com/routeguard/app/evidence/PersonDetector.kt) · [SMS worker](server/src/worker/alert-worker.ts) · [Incident viewer](server/app/e/%5BshareToken%5D/page.tsx)
 
 ## Using the app
 
