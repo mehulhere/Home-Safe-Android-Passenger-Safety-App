@@ -100,6 +100,13 @@ describe("alert worker", () => {
     expect(mocks.sql.mock.lastCall?.slice(1)).toContain("sent");
   });
 
+  it("never marks an alert sent when nobody can receive it", async () => {
+    mocks.sql.mockResolvedValue([]);
+    await processJob(job);
+    expect(mocks.send).not.toHaveBeenCalled();
+    expect(mocks.sql.mock.lastCall?.slice(1)).toContain("failed");
+  });
+
   it("does not send after losing its lease", async () => {
     mocks.sql.mockResolvedValueOnce([first]).mockResolvedValueOnce([]);
 

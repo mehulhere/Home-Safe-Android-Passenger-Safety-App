@@ -5,7 +5,7 @@ const mocks = vi.hoisted(() => ({
   auth: vi.fn(),
   owned: vi.fn(),
   enforce: vi.fn(),
-  sql: vi.fn(),
+  sql: Object.assign(vi.fn(), { begin: vi.fn() }),
   env: { APP_BASE_URL: "https://routeguard.test" },
 }));
 vi.mock("@/src/lib/auth", () => ({ requireDevice: mocks.auth }));
@@ -14,7 +14,7 @@ vi.mock("@/src/lib/rate-limit", () => ({ enforceRateLimit: mocks.enforce }));
 vi.mock("@/src/lib/db", () => ({ sql: mocks.sql }));
 vi.mock("@/src/lib/env", () => ({ env: mocks.env }));
 
-import { POST } from "./route";
+import { GET, POST } from "./route";
 
 const body = {
   stage: "early_warning",
@@ -23,6 +23,32 @@ const body = {
   longitude: 77.2,
   localTime: "10:00 PM IST",
 };
+
+describe("GET /trips/:tripId/alerts", () => {
+  const lookup = () => GET(new NextRequest("https://test/api/v1/trips/trip/alerts?idempotencyKey=trip%3Aemergency"), context());
+
+  beforeEach(() => {
+    mocks.auth.mockReset().mockResolvedValue({ id: "device" });
+    mocks.owned.mockReset().mockResolvedValue({ id: "trip" });
+    mocks.sql.mockReset();
+  });
+
+  it("exposes only job status to the owning device", async () => {
+    mocks.sql.mockResolvedValue([{ status: "failed", message_body: "private" }]);
+    const response = await lookup();
+    expect(mocks.owned).toHaveBeenCalledWith("trip", "device");
+    expect(mocks.sql.mock.calls[0].slice(1)).toEqual(["trip", "trip:emergency"]);
+    expect(await response.json()).toEqual({ status: "failed" });
+    expect(response.headers.get("cache-control")).toContain("no-store");
+  });
+
+  it("rejects missing keys and reports unknown jobs", async () => {
+    expect((await GET(new NextRequest("https://test/alerts"), context())).status).toBe(400);
+    expect(mocks.sql).not.toHaveBeenCalled();
+    mocks.sql.mockResolvedValue([]);
+    expect((await lookup()).status).toBe(404);
+  });
+});
 
 describe("POST /trips/:tripId/alerts", () => {
   beforeEach(() => {
@@ -34,7 +60,8 @@ describe("POST /trips/:tripId/alerts", () => {
       destination_label: "Home",
     });
     mocks.enforce.mockReset();
-    mocks.sql.mockReset();
+    mocks.sql.mockReset().mockResolvedValueOnce([{ ok: true }]);
+    mocks.sql.begin.mockImplementation((run) => run(mocks.sql));
   });
 
   it("queues an early warning once", async () => {
@@ -42,17 +69,18 @@ describe("POST /trips/:tripId/alerts", () => {
     const response = await POST(request(body), context());
     expect(response.status).toBe(202);
     expect(await response.json()).toEqual({ accepted: true, duplicate: false });
-    expect(mocks.enforce).toHaveBeenCalledWith("alerts:device", 12, 3_600_000);
+    expect(mocks.enforce).toHaveBeenCalledWith("alerts:device:early_warning", 12, 3_600_000);
   });
 
   it("reports a duplicate idempotency key without creating another job", async () => {
-    mocks.sql.mockResolvedValue([]);
+    mocks.sql.mockResolvedValueOnce([]).mockResolvedValueOnce([{ stage: "early_warning" }]);
     const response = await POST(request(body), context());
     expect(await response.json()).toEqual({ accepted: true, duplicate: true });
+    expect(mocks.enforce).not.toHaveBeenCalled();
   });
 
   it("queues emergency alerts with the capability tracking link", async () => {
-    mocks.sql.mockImplementation((strings: TemplateStringsArray, ...values: unknown[]) => {
+    mocks.sql.mockResolvedValue([]).mockImplementationOnce((strings: TemplateStringsArray, ...values: unknown[]) => {
       expect(values).toContain("emergency");
       expect(values.some((value) => typeof value === "string" && value.includes("https://routeguard.test/e/share"))).toBe(true);
       return Promise.resolve([{ id: "job" }]);
@@ -67,8 +95,8 @@ describe("POST /trips/:tripId/alerts", () => {
       stage: "emergency", idempotencyKey: "trip:emergency", localTime: body.localTime, manual: true,
     }), context());
     expect(response.status).toBe(202);
-    expect(mocks.sql.mock.calls[0].slice(1)).toContainEqual(expect.stringContaining("Asha requested help"));
-    expect(mocks.sql.mock.calls[0].slice(1)).toContainEqual(expect.stringContaining("location: unavailable"));
+    expect(mocks.sql.mock.calls[1].slice(1)).toContainEqual(expect.stringContaining("Asha requested help"));
+    expect(mocks.sql.mock.calls[1].slice(1)).toContainEqual(expect.stringContaining("location: unavailable"));
   });
 
   it("rejects unsupported stages and unsafe coordinates", async () => {

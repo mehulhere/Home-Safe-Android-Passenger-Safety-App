@@ -5,7 +5,8 @@ import { NextRequest } from "next/server";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { POST as registerDevice } from "@/app/api/v1/devices/register/route";
 import { POST as createTrip } from "@/app/api/v1/trips/route";
-import { POST as createAlert } from "@/app/api/v1/trips/[tripId]/alerts/route";
+import { GET as readAlert, POST as createAlert } from "@/app/api/v1/trips/[tripId]/alerts/route";
+import { POST as presignEvidence } from "@/app/api/v1/trips/[tripId]/evidence/presign/route";
 import { POST as recordEvent } from "@/app/api/v1/trips/[tripId]/events/route";
 import { sql } from "@/src/lib/db";
 import { claimJobs, processJob } from "@/src/worker/alert-worker";
@@ -70,15 +71,44 @@ describe("database-backed safety lifecycle", () => {
     expect(firstTripResponse.status).toBe(201);
     const trip = await firstTripResponse.json() as { tripId: string; shareToken: string };
 
-    const repeatedTripResponse = await createTrip(authenticatedRequest("/api/v1/trips", device.token, {
+    const changedTripResponse = await createTrip(authenticatedRequest("/api/v1/trips", device.token, {
       ...tripBody,
       contacts: [{ ...tripBody.contacts[0], receivesEarlyWarning: false }],
     }));
+    expect(changedTripResponse.status).toBe(409);
+    const changedDestination = await createTrip(authenticatedRequest("/api/v1/trips", device.token, {
+      ...tripBody, destinationLabel: "Work",
+    }));
+    expect(changedDestination.status).toBe(409);
+    const repeatedTripResponse = await createTrip(authenticatedRequest("/api/v1/trips", device.token, tripBody));
     expect(repeatedTripResponse.status).toBe(201);
+    for (let attempt = 0; attempt < 32; attempt++) {
+      expect((await createTrip(authenticatedRequest("/api/v1/trips", device.token, tripBody))).status).toBe(201);
+    }
     expect(await repeatedTripResponse.json()).toEqual(trip);
     expect((await sql`select id from trips where device_id = ${device.deviceId}`)).toHaveLength(1);
     expect(await sql`select receives_early_warning from trip_contacts where trip_id = ${trip.tripId} order by receives_early_warning desc`)
       .toEqual([{ receives_early_warning: true }, { receives_early_warning: false }]);
+
+    // Losing the response after metadata is committed must not allocate a second object.
+    const photo = {
+      clientEvidenceId: randomUUID(), capturedAt: new Date().toISOString(),
+      contentType: "image/jpeg", byteSize: 512, personConfidence: 0.86,
+      latitude: 0, longitude: 0,
+    };
+    const reserve = (body: typeof photo) => presignEvidence(
+      authenticatedRequest(`/api/v1/trips/${trip.tripId}/evidence/presign`, device.token, body),
+      context(trip.tripId),
+    );
+    const [first, replay] = await Promise.all([reserve(photo), reserve(photo)]);
+    expect(first.status).toBe(201);
+    expect(replay.status).toBe(201);
+    const { evidenceId, objectKey } = await first.json();
+    expect(await replay.json()).toMatchObject({ evidenceId, objectKey });
+    expect((await reserve({ ...photo, byteSize: photo.byteSize + 1 })).status).toBe(409);
+    expect((await reserve({ ...photo, contentType: "image/webp" })).status).toBe(409);
+    expect(await sql`select id, object_key, byte_size from evidence where trip_id = ${trip.tripId}`)
+      .toEqual([{ id: evidenceId, object_key: objectKey, byte_size: photo.byteSize }]);
 
     const unauthorizedEvent = await recordEvent(
       jsonRequest(`/api/v1/trips/${trip.tripId}/events`, eventBody()),
@@ -141,20 +171,36 @@ describe("database-backed safety lifecycle", () => {
     expect(await firstAlert.json()).toEqual({ accepted: true, duplicate: false });
     expect(await duplicateAlert.json()).toEqual({ accepted: true, duplicate: true });
 
+    const jobStatus = async (key: string) => {
+      const request = new NextRequest(`https://test/api/v1/trips/${trip.tripId}/alerts?idempotencyKey=${encodeURIComponent(key)}`, {
+        headers: { Authorization: `Bearer ${device.token}` },
+      });
+      const response = await readAlert(request, context(trip.tripId));
+      expect(response.status).toBe(200);
+      return response.json();
+    };
+    expect(await jobStatus(alertBody.idempotencyKey)).toEqual({ status: "pending" });
     const jobs = await claimJobs();
     expect(jobs).toHaveLength(1);
+    expect(await jobStatus(alertBody.idempotencyKey)).toEqual({ status: "processing" });
     expect(jobs[0].message_body).toContain("Asha");
     expect(jobs[0].message_body).toContain("Home");
+    expect(jobs[0].message_body).toContain("q=28.64,77.21");
+    await recordEvent(authenticatedRequest(eventPath, device.token, {
+      ...eventBody(), occurredAt: "2026-08-17T16:34:00.000Z", latitude: 28.66,
+    }), context(trip.tripId));
     const consoleSpy = vi.spyOn(console, "info").mockImplementation(() => undefined);
     await processJob(jobs[0]);
     expect(consoleSpy).toHaveBeenCalledOnce();
     expect(consoleSpy.mock.calls[0][1]).toMatchObject({ to: "+919876543210" });
+    expect(consoleSpy.mock.calls[0][1].body).toContain("q=28.66,77.21");
     consoleSpy.mockRestore();
 
     const sentJobs = await sql<{ status: string; attempts: number; provider_result: unknown }[]>`
       select status, attempts, provider_result from alert_jobs where trip_id = ${trip.tripId}
     `;
     expect(sentJobs).toHaveLength(1);
+    expect(await jobStatus(alertBody.idempotencyKey)).toEqual({ status: "sent" });
     expect(sentJobs[0]).toMatchObject({ status: "sent", attempts: 1 });
     expect(sentJobs[0].provider_result).toEqual([
       expect.objectContaining({
@@ -171,7 +217,7 @@ describe("database-backed safety lifecycle", () => {
     expect(manual.status).toBe(202);
     const [emergencyJob] = await claimJobs();
     expect(emergencyJob.message_body).toContain("Asha requested help");
-    expect(emergencyJob.message_body).toContain("location: unavailable");
+    expect(emergencyJob.message_body).toContain("q=28.66,77.21");
     const partialSend = vi.spyOn(console, "info").mockImplementation((_prefix, request) => {
       if (request?.to === "+919876543211") throw new Error("test provider temporarily unavailable");
     });
@@ -195,6 +241,59 @@ describe("database-backed safety lifecycle", () => {
       partialSend.mockRestore();
     }
 
+    // Each confirmed SOS has its own ID. Replaying either request must never send it twice.
+    const sends = vi.spyOn(console, "info").mockImplementation(() => undefined);
+    try {
+      for (const latitude of [28.67, 28.68]) {
+        const idempotencyKey = `${tripBody.clientTripId}:emergency:manual:${randomUUID()}`;
+        const submit = () => createAlert(authenticatedRequest("/alerts", device.token, {
+          stage: "emergency", manual: true, idempotencyKey, localTime: "10:08 PM IST",
+          latitude, longitude: 77.21,
+          locationAt: latitude === 28.67 ? "2026-08-17T16:36:00.000Z" : "2026-08-17T16:37:00.000Z",
+        }), context(trip.tripId));
+        expect(await (await submit()).json()).toEqual({ accepted: true, duplicate: false });
+        const batch = await claimJobs();
+        expect(batch).toHaveLength(1);
+        sends.mockClear();
+        await processJob(batch[0]);
+        expect(sends).toHaveBeenCalledTimes(2);
+        for (const [, request] of sends.mock.calls) {
+          expect(request.body).toContain(`q=${latitude},77.21`);
+          expect(request.body).toContain("Home Safe EMERGENCY");
+        }
+        expect(await (await submit()).json()).toEqual({ accepted: true, duplicate: true });
+        expect(await jobStatus(idempotencyKey)).toEqual({ status: "sent" });
+        expect(await claimJobs()).toHaveLength(0);
+      }
+    } finally {
+      sends.mockRestore();
+    }
+
+    // Transport retries of the same warning must not consume the emergency budget.
+    for (let i = 0; i < 14; i++) {
+      const duplicate = await createAlert(authenticatedRequest("/alerts", device.token, alertBody), context(trip.tripId));
+      expect(duplicate.status).toBe(202);
+    }
+    await sql`update alert_jobs set status = 'failed', attempts = 5, last_error = 'offline',
+      provider_result = null, sent_at = null where id = ${emergencyJob.id}`;
+    expect(await jobStatus(`${trip.tripId}:emergency`)).toEqual({ status: "failed" });
+    const requeued = await createAlert(authenticatedRequest("/alerts", device.token, {
+      stage: "emergency", idempotencyKey: `${trip.tripId}:emergency`, localTime: "10:10 PM IST",
+      latitude: 28.7, longitude: 77.1, locationAt: "2026-08-17T16:40:00.000Z",
+    }), context(trip.tripId));
+    expect(requeued.status).toBe(202);
+    expect((await claimJobs())[0]).toMatchObject({ id: emergencyJob.id, attempts: 0 });
+    expect((await sql`select latest_latitude from trips where id = ${trip.tripId}`)[0].latest_latitude).toBe(28.7);
+
+    await recordEvent(authenticatedRequest(eventPath, device.token, {
+      ...eventBody(), occurredAt: new Date(Date.now() + 86_400_000).toISOString(), latitude: 30,
+    }), context(trip.tripId));
+    expect((await sql`select latest_latitude from trips where id = ${trip.tripId}`)[0].latest_latitude).toBe(28.7);
+    await sql`update trips set latest_location_at = now() + interval '1 day' where id = ${trip.tripId}`;
+    await recordEvent(authenticatedRequest(eventPath, device.token, {
+      ...eventBody(), occurredAt: new Date().toISOString(), latitude: 31,
+    }), context(trip.tripId));
+    expect((await sql`select latest_latitude from trips where id = ${trip.tripId}`)[0].latest_latitude).toBe(31);
     await sql`update devices set revoked_at = now() where id = ${device.deviceId}`;
     const revokedRegistration = await registerDevice(jsonRequest("/api/v1/devices/register", registrationBody));
     expect(revokedRegistration.status).toBe(409);

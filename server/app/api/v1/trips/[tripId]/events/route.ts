@@ -44,10 +44,14 @@ export async function POST(request: NextRequest, context: { params: Promise<{ tr
       update trips
       set latest_latitude = inserted.latitude, latest_longitude = inserted.longitude,
           latest_speed_metres_per_second = inserted.speed_metres_per_second,
-          latest_location_at = inserted.occurred_at, updated_at = now()
+          latest_location_at = case when inserted.occurred_at <= now() + interval '2 minutes' then inserted.occurred_at end,
+          updated_at = now()
       from inserted
       where trips.id = inserted.trip_id
-        and (trips.latest_location_at is null or trips.latest_location_at < inserted.occurred_at)
+        and (trips.latest_latitude is null or
+          (inserted.occurred_at <= now() + interval '2 minutes' and
+            (trips.latest_location_at is null or trips.latest_location_at > now() + interval '2 minutes'
+              or trips.latest_location_at < inserted.occurred_at)))
     `;
     return NextResponse.json({ accepted: true }, { status: 202 });
   } catch (error) {

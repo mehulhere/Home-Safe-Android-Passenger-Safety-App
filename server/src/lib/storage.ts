@@ -1,4 +1,4 @@
-import { DeleteObjectCommand, GetObjectCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
+import { DeleteObjectCommand, GetObjectCommand, HeadObjectCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { env } from "./env";
 
@@ -25,6 +25,20 @@ export async function createEvidenceUploadUrl(objectKey: string, contentType: st
 
 export async function deleteEvidenceObject(objectKey: string) {
   await client.send(new DeleteObjectCommand({ Bucket: env.S3_BUCKET, Key: objectKey }));
+}
+
+export async function uploadedEvidenceUrl(objectKey: string, byteSize: number) {
+  try {
+    const object = await client.send(new HeadObjectCommand({ Bucket: env.S3_BUCKET, Key: objectKey }),
+      { abortSignal: AbortSignal.timeout(4000) });
+    if (object.ContentLength !== byteSize) return null;
+    return await createEvidenceReadUrl(objectKey);
+  } catch (error) {
+    if ((error as { $metadata?: { httpStatusCode?: number } })?.$metadata?.httpStatusCode !== 404) {
+      console.warn("Could not verify incident image availability");
+    }
+    return null;
+  }
 }
 
 export async function createEvidenceReadUrl(objectKey: string) {

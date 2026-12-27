@@ -3,7 +3,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { requireDevice } from "@/src/lib/auth";
 import { sql } from "@/src/lib/db";
-import { handleRouteError, readJson } from "@/src/lib/http";
+import { AuthError, handleRouteError, readJson } from "@/src/lib/http";
 import { createShareToken } from "@/src/lib/security";
 import { enforceRateLimit } from "@/src/lib/rate-limit";
 
@@ -29,6 +29,11 @@ const schema = z.object({
   emergencyNumber: z.enum(["112", "911"]),
   contacts: z.array(contact).min(1).max(10),
 }).superRefine((value, context) => {
+  // Contact upserts keep the final preference for each phone number.
+  const recipients = new Map(value.contacts.map(item => [item.phoneNumberE164, item.receivesEmergencyAlert]));
+  if (![...recipients.values()].some(Boolean)) {
+    context.addIssue({ code: "custom", path: ["contacts"], message: "Select an emergency contact" });
+  }
   const expectedNumber = value.countryCode === "IN" ? "112" : "911";
   if (value.emergencyNumber !== expectedNumber) {
     context.addIssue({
@@ -42,7 +47,6 @@ const schema = z.object({
 export async function POST(request: NextRequest) {
   try {
     const device = await requireDevice(request);
-    enforceRateLimit("trips:" + device.id, 30, 24 * 60 * 60 * 1000);
     const body = schema.parse(await readJson(request));
     const shareToken = createShareToken();
     const trip = await sql.begin(async (transaction) => {
@@ -60,10 +64,23 @@ export async function POST(request: NextRequest) {
         returning id, share_token
       `;
       if (rows.length === 0) {
-        const existing = await transaction<{ id: string; share_token: string }[]>`
-          select id, share_token from trips where device_id = ${device.id} and client_trip_id = ${body.clientTripId}
+        // Compare the final preferences per phone, independent of input order.
+        const recipients = Object.fromEntries(body.contacts.map(item => [
+          item.phoneNumberE164, [item.receivesEarlyWarning, item.receivesEmergencyAlert],
+        ]));
+        const [existing] = await transaction<{ id: string; share_token: string }[]>`
+          select t.id, t.share_token from trips t
+          where device_id = ${device.id} and client_trip_id = ${body.clientTripId}
+            and passenger_name = ${body.passengerName} and destination_label = ${body.destinationLabel}
+            and destination_latitude = ${body.destination.latitude} and destination_longitude = ${body.destination.longitude}
+            and encoded_polyline = ${body.encodedPolyline} and country_code = ${body.countryCode}
+            and emergency_number = ${body.emergencyNumber}
+            and (select jsonb_object_agg(c.phone_number_e164, jsonb_build_array(tc.receives_early_warning, tc.receives_emergency_alert))
+                 from trip_contacts tc join contacts c on c.id = tc.contact_id where tc.trip_id = t.id)
+                = ${JSON.stringify(recipients)}::text::jsonb
         `;
-        return existing[0];
+        if (!existing) throw new AuthError("This trip ID is already registered with different details", 409);
+        return existing;
       }
       for (const item of body.contacts) {
         const contacts = await transaction<{ id: string }[]>`
@@ -81,6 +98,7 @@ export async function POST(request: NextRequest) {
               receives_emergency_alert = excluded.receives_emergency_alert
         `;
       }
+      enforceRateLimit("trips:" + device.id, 30, 24 * 60 * 60 * 1000);
       return rows[0];
     });
     return NextResponse.json({ tripId: trip.id, shareToken: trip.share_token }, { status: 201 });

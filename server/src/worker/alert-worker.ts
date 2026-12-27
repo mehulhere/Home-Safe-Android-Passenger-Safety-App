@@ -59,18 +59,24 @@ export async function processJob(job: ClaimedJob) {
   `;
   const attempts = job.attempts + 1;
   const delivered = new Set((job.provider_result ?? []).map(({ contactId }) => contactId));
-  let lastError: string | null = null;
+  let lastError: string | null = contacts.length ? null : "No eligible contacts for this alert";
   for (const contact of contacts) {
     if (delivered.has(contact.id)) continue;
     const claim = await sql`
-      update alert_jobs set locked_at = now()
-      where id = ${job.id} and status = 'processing' and attempts = ${attempts}
-      returning id
+      update alert_jobs j set locked_at = now() from trips t
+      where j.id = ${job.id} and j.status = 'processing' and j.attempts = ${attempts} and t.id = j.trip_id
+      returning j.id, t.latest_latitude, t.latest_longitude
     `;
     if (claim.length === 0) return;
     let result: SmsResult;
     try {
-      result = await provider.send({ to: contact.phone_number_e164, body: job.message_body });
+      // Refresh the generated map field immediately before each send, including retries.
+      const { latest_latitude: lat, latest_longitude: lon } = claim[0];
+      const body = lat == null || lon == null ? job.message_body : job.message_body.replace(
+        /((?:Current|Latest known) location: )(?:unavailable|https:\/\/maps\.google\.com\/\?q=[-+0-9.e]+,[-+0-9.e]+)(?=\. Trip destination:)/,
+        `$1https://maps.google.com/?q=${lat},${lon}`,
+      );
+      result = await provider.send({ to: contact.phone_number_e164, body });
     } catch (error) {
       lastError = error instanceof Error ? error.message : String(error);
       continue;
@@ -81,7 +87,7 @@ export async function processJob(job: ClaimedJob) {
       where id = ${job.id} and status = 'processing' and attempts = ${attempts}
     `;
   }
-  const status = lastError === null ? "sent" : attempts >= 5 ? "failed" : "pending";
+  const status = lastError === null ? "sent" : !contacts.length || attempts >= 5 ? "failed" : "pending";
   const delaySeconds = Math.min(300, 2 ** attempts * 5);
   await sql`
     update alert_jobs

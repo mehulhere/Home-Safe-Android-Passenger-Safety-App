@@ -3,15 +3,11 @@ import { sql } from "@/src/lib/db";
 
 export const runtime = "nodejs";
 
-export async function healthResponse(checkDatabase: () => Promise<unknown>) {
+export async function GET() {
   try {
-    await checkDatabase();
+    await sql`select 1`;
     return NextResponse.json({ status: "ok", database: "ok", time: new Date().toISOString() });
   } catch {
     return NextResponse.json({ status: "degraded", database: "unavailable", time: new Date().toISOString() }, { status: 503 });
   }
-}
-
-export async function GET() {
-  return healthResponse(async () => sql`select 1`);
 }

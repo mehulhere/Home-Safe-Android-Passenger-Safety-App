@@ -4,12 +4,13 @@ const mocks = vi.hoisted(() => ({ send: vi.fn(), signedUrl: vi.fn() }));
 vi.mock("@aws-sdk/client-s3", () => ({
   S3Client: class { send = mocks.send; },
   PutObjectCommand: class { constructor(public input: unknown) {} },
+  HeadObjectCommand: class { constructor(public input: unknown) {} },
   GetObjectCommand: class { constructor(public input: unknown) {} },
   DeleteObjectCommand: class { constructor(public input: unknown) {} },
 }));
 vi.mock("@aws-sdk/s3-request-presigner", () => ({ getSignedUrl: mocks.signedUrl }));
 
-import { createEvidenceReadUrl, createEvidenceUploadUrl, deleteEvidenceObject } from "./storage";
+import { uploadedEvidenceUrl, createEvidenceReadUrl, createEvidenceUploadUrl, deleteEvidenceObject } from "./storage";
 
 describe("evidence object storage", () => {
   beforeEach(() => {
@@ -29,6 +30,15 @@ describe("evidence object storage", () => {
     await createEvidenceReadUrl("trips/one/photo.jpg");
     expect(mocks.signedUrl.mock.calls[0][1].input).toMatchObject({ Key: "trips/one/photo.jpg" });
     expect(mocks.signedUrl.mock.calls[0][2]).toEqual({ expiresIn: 300 });
+  });
+
+  it("publishes only uploaded objects with the expected length", async () => {
+    mocks.send.mockRejectedValueOnce({ $metadata: { httpStatusCode: 404 } })
+      .mockResolvedValueOnce({ ContentLength: 1 }).mockResolvedValueOnce({ ContentLength: 12 });
+    expect(await uploadedEvidenceUrl("photo", 12)).toBeNull();
+    expect(await uploadedEvidenceUrl("photo", 12)).toBeNull();
+    expect(mocks.signedUrl).not.toHaveBeenCalled();
+    expect(await uploadedEvidenceUrl("photo", 12)).toBe("https://signed.test/object");
   });
 
   it("deletes only the requested object", async () => {

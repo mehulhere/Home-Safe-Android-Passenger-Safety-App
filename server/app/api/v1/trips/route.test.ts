@@ -80,11 +80,18 @@ describe("POST /trips", () => {
     expect(response.status).toBe(201);
     expect(await response.json()).toEqual({ tripId: "trip", shareToken: "share" });
     expect(mocks.transaction).toHaveBeenCalledTimes(2);
+    expect(mocks.enforce).not.toHaveBeenCalled();
   });
 
   it("rejects country and emergency-number mismatches", async () => {
     const response = await POST(request({ ...body, emergencyNumber: "911" }));
     expect(response.status).toBe(400);
+    expect(mocks.sql.begin).not.toHaveBeenCalled();
+  });
+
+  it("requires an emergency recipient, including after phone number deduplication", async () => {
+    const contacts = [...body.contacts, { ...body.contacts[0], receivesEmergencyAlert: false }];
+    expect((await POST(request({ ...body, contacts }))).status).toBe(400);
     expect(mocks.sql.begin).not.toHaveBeenCalled();
   });
 
