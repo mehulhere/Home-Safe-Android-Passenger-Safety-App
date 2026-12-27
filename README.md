@@ -2,12 +2,14 @@
 
 Home Safe is an Android passenger safety app. Pick the route you expect the driver to follow before the trip. The phone checks your location against that route, asks the driver to stop after a confirmed deviation and alerts trusted contacts if it cannot confirm a stop.
 
+The separate [iPhone drive recorder](ios/README.md) captures offline GPS and motion data for analysis. It does not provide protection or send alerts.
+
 ## What happens during an incident
 
 1. **Check the route.** A Kotlin foreground service compares GPS readings with the selected route. It adjusts the allowed distance for GPS accuracy and rejects stale readings and implausible jumps. A single bad reading cannot trigger an alarm.
 2. **Ask the driver to stop.** After a sustained deviation, the phone sounds an alarm, vibrates and speaks a stop request. It checks for a stop using speed or changes in position.
 3. **Capture evidence.** CameraX supplies frames to MediaPipe for on-device person detection. The app encrypts qualifying photos locally and queues them for upload.
-4. **Alert contacts.** If the app cannot confirm a stop, it queues SMS alerts. The emergency message links to a browser page with the latest uploaded location and incident photos. The app opens the emergency dialer and the passenger confirms the call.
+4. **Alert contacts.** During the trial, automatic SMS requests also require sustained GPS evidence after the alarm. The emergency message links to a browser page with the latest uploaded location and incident photos. The app opens the emergency dialer and the passenger confirms the call.
 
 **Connectivity matters.** Route setup needs a network connection. Once the trip is armed, route checks and local alarms run on the phone. SMS requests and photo uploads require connectivity. Contacts can only see information that has reached the server.
 
@@ -15,26 +17,36 @@ Home Safe is an Android passenger safety app. Pick the route you expect the driv
 
 ## Using the app
 
+To collect a normal drive without protection, choose **Record a drive · No alerts** on the setup, permissions or route screen. You can skip contact setup. For protection, follow the steps below.
+
 1. Enter the passenger's name, choose India (`112`) or the United States (`911`), and add a trusted contact with an international phone number such as `+919876543210`.
 2. Grant precise location, camera, and notification permissions. Camera permission is requested during setup; capture starts only after confirmed deviation.
 3. Search for a destination and select the exact driving route. Long-press the map to add up to 10 must-pass waypoints.
-4. Tap **Begin protected trip** while the app is open. Monitoring runs in a foreground service with an ongoing notification.
-5. Use **Call now** or **Alert contacts** for manual escalation. **Send alert now** also works from the tracking-failure notification if precise location is unavailable. Ending protection requires a hold gesture followed by biometrics or the phone's device credential. Android 9 and 10 use the device credential directly.
+4. Tap **Begin protected trip** while the app is open. The blue line shows the selected route. During a detour, the planned route becomes dashed and the solid line connects recent fixes recorded while this screen is open. Amber means a possible deviation and red means a confirmed one. The GPS label shows the age of the last fix. If the signal is lost, the app hides speed and current position. Tap the location button to fit the route and last position. Monitoring runs in a foreground service with an ongoing notification.
+5. Use **Call 112** in India, **Call 911** in the US, or **Alert contacts** for manual escalation. After the first SOS, tap **New SOS…** and confirm **Send SOS** to alert contacts again. **Cancel** leaves the original request unchanged. **Send alert now** also works from the tracking-failure notification if precise location is unavailable. Ending protection requires a hold gesture followed by biometrics or the phone's device credential. Android 9 and 10 use the device credential directly.
 
 The app suggests a country from network, SIM, or locale information, but only India and the United States are supported. Confirm the selection before travel.
 
 ## Alarm and escalation behavior
 
-A single off-route reading cannot trigger the alarm. Confirmation requires at least three eligible off-route readings spanning five seconds. An accepted on-route reading clears an unconfirmed suspicion.
+For travel outside the route corridor, confirmation requires at least three eligible off-route readings spanning at least five seconds. A clear turn away or repeated large separation can confirm quickly. Smaller offsets need longer observation because GPS errors can persist. Repeated identical positions with missing or stationary speed cannot confirm a departure on their own. If reported speed suggests little movement and GPS positions already disagreed with speed before the vehicle left the route, the phone can wait up to 20 seconds outside the corridor for stronger evidence. An accepted on-route reading clears that suspicion.
+
+The phone also checks for sustained backtracking and consistent travel alongside the route. These checks use changes in position, progress along the route, speed and reported accuracy. They can trigger even inside the corridor. After a sudden sideways jump, the detector briefly discounts a tightly clustered offset that could be GPS bias. When GPS accuracy is moderate, a parallel departure needs a clear transition from near the route to a sustained offset. Reported speed must also agree with progress along the route before, during and after the transition. A real move that resembles GPS drift can take longer to confirm or go undetected. Closely spaced roads, noisy fixes and routes that double back can still cause mistakes. The app cannot infer whether a detour is authorized. Select the intended road before starting protection.
+
+**Immediate alarms.** The phone evaluates the current detector and a second GPS history sampled about every three seconds from the same location stream. The first qualifying confirmation starts one incident. A separate 120-second analysis can estimate whether a parallel-road alarm would have cleared. It has no authority to hold an alarm, reset its clock or change contact eligibility.
+
+**Motion and satellite confirmation.** During a protected trip the phone can also confirm a sustained departure when satellite motion from Doppler and carrier phase agrees with the observed path, gyro rotation supports the turn and the motion model agrees on the same fix. The original detector always runs first. The new check can add alarms and cannot cancel a detection. Missing data leaves ordinary protection in place. Once signals are usable the phone can request faster GPS updates, which may use more battery. These checks have been tested on simulated inputs. Their real-world false-alarm and missed-departure rates are unknown.
 
 These times start **after deviation is confirmed**, rather than after the first off-route reading:
 
 | Time | Behavior |
 | --- | --- |
 | `T+0` | Sound the alarm, vibrate, repeat “Please stop the car. Stop the car,” and start incident photo analysis. |
-| `T+10s` | Queue the early-warning SMS and speak the final 10-second warning if no stop has been confirmed. |
+| `T+10s` | Speak the final warning if no stop has been confirmed. Queue the early warning only if the contact rule is met. |
 | `T+20s` | Enter the final stop-verification stage. |
-| `T+25s` | Queue the emergency SMS, increase photo-analysis frequency, announce emergency calling, and open the configured number in Android's system dialer. |
+| `T+25s` | Queue the emergency SMS if eligible, increase photo-analysis frequency, announce emergency calling, and open the configured number in Android's system dialer. |
+
+**Trial contact rule.** Both automatic messages require at least three additional reliable, consistent fixes over five or more seconds with continued movement. The [rule](android/app/src/main/java/com/routeguard/app/core/AutomaticContactPolicy.kt) checks distance relative to accuracy or sustained wrong-way or parallel travel. Once met, it stays met for that incident. Late evidence releases only the current stage. An actual deviation with weak GPS may produce no automatic SMS. Use **Alert contacts** for manual SOS. Alarm, photo and dialer timing remain independent.
 
 During escalation, speed below 5 km/h must span five seconds to confirm a stop. When speed is unavailable, the state machine uses displacement below 10 metres across the stop window. A confirmed stop silences the alarm and produces a distinct vibration and announcement. Subsequent speed or displacement can re-arm escalation using the original alarm timeline. Returning to the route after the alarm begins does not dismiss it.
 
@@ -49,7 +61,30 @@ The route state machine accepts fixes at most 10 seconds old with reported accur
 - After 10 seconds without an accepted fix, the phone vibrates, speaks a GPS-loss warning, and shows degraded monitoring in the ordinary tracking notification. Loss and recovery announcements occur once per transition.
 - GPS loss after a confirmed deviation does not cancel escalation or prove the vehicle stopped. Alerts use the last accepted location when a fresh one is unavailable.
 
-Stream tests cover stale fixes, accuracy spikes, jumps, stutters, tunnel recovery, outages during escalation, and 300 seeded jittery readings. Device behavior still needs field testing.
+After a gap, a distant or unusually fast jump may need a second consistent fix before it becomes the trusted location. The [offline simulator](android/simulation/README.md) exercises the detector without sending alerts.
+
+### Optional local trip recording
+
+Both modes start with recording off. Enable each once to save every subsequent trip in that mode until you turn it off. Recording starts with a trip and uses private, backup-excluded storage. Disabling future recording keeps past trips.
+
+- **Protected trips.** Open **Optional trip recording** in setup or **Safety settings**. Normal safety functions and incident sharing continue. The recorder uses the same location callbacks as tracking. The live detector uses motion and satellite signals in memory whether or not recording is enabled. Saving those extra signals requires separate shadow consent.
+- **Drive recorder.** Choose **Record a drive · No alerts**, enable **Allow trip recording**, grant precise location and notification permissions, then select **Start drive**. A foreground notification lets you stop while the phone is locked. Each session ends after at most eight hours. The recorder provides **no protection**. It never dispatches detector effects, starts camera capture or uploads a trip. Existing protected work stays independent.
+
+| Mode | What the phone requests | Useful for |
+| --- | --- | --- |
+| Standard GPS | A precise fused fix each second | Baseline routes, repeated drives and gaps |
+| High fidelity | Fused fixes plus one-second receiver GPS, motion, orientation, magnetic field, pressure, raw GNSS and navigation when available | Comparing handset movements with vehicle movement and studying drift |
+| Protected trip with optional shadow recording | Original protection callbacks and an independent sensor log | Comparing actual alarms with hypothetical outcomes |
+
+High fidelity needs its own opt-in. It uses additional battery and up to 256 MiB of extra storage per drive. Actual sample rates vary. **Switch to standard GPS** stops further sensor recording and leaves GPS running. Turning off recording also clears sensor consent. On protected trips the corresponding controls are **Allow shadow mode** and **Stop shadow mode**.
+
+Start a drive with Home Safe open. The Android foreground service keeps requesting location when you switch apps or lock the screen. With High fidelity enabled, a drive that uses sensors which can pause during sleep requests a partial wake lock. The screen can still turn off. The lock ends when sensor recording stops or at the eight-hour drive limit. Standard GPS and protected trips do not request this lock. Battery restrictions, missing hardware and process termination can still leave gaps. See the [iPhone recording instructions](ios/README.md#record-and-export) for iOS behavior.
+
+As a passenger, mark when you move the phone, the vehicle turns or stops, GPS jumps, or you leave and rejoin the route. The marker time is the tap time. After saving, choose the phone placement and label the drive. Save a reference for each direction, then select it from **New reference** to record a repeat. A reference can itself contain GPS error. The phone can score repeats and protected trips against their reference or plan. **Replay locally** evaluates GPS alone. Check counts, gaps, interruptions and satellite coverage before using a recording. Emulator hints and provider mock flags are separate, and neither guarantees a physical drive. [Technical details](docs/LLD.md#shadow-mode)
+
+**Export recordings** creates an unencrypted ZIP for that mode with precise locations, timestamps, device model, sensor quality, labels, detector decisions and any additional shadow recordings. Choose a private local folder. No recordings are automatically exported. Delete individual recordings or all recordings in each library when finished. Remove repeats before their reference. Deleting local data leaves exported copies intact.
+
+Run `python3 android/simulation/inspect_drives.py /path/to/home-safe-trips.zip` from the repository root to check the export locally. It summarizes observed rates, GPS gaps, markers, missing sensor data and emulator flags without printing coordinates. Review the flags before using a trip for training.
 
 ## Architecture
 
@@ -155,6 +190,8 @@ mapsApiKey=YOUR_ANDROID_MAPS_KEY
 routeguardApiBaseUrl=http://10.0.2.2:3000/
 ```
 
+Replace `YOUR_ANDROID_MAPS_KEY` with a [Maps SDK for Android key](https://developers.google.com/maps/documentation/android-sdk/get-api-key) restricted to the app ID `com.routeguard.app` and your signing certificate’s SHA-1. Keep the separate Places and Routes server key on the server. When the Android key or Google Play services are missing, the planner and active trip show the route without a street map. Map gestures require Google Maps. If the map times out, tap **Retry map** to try loading the street map again. Route planning still requires a configured server.
+
 Keep the trailing slash. `10.0.2.2` reaches the host from the standard Android emulator. For a connected physical phone, use a reachable HTTPS API origin or run `adb reverse tcp:3000 tcp:3000` and build the debug app with `routeguardApiBaseUrl=http://127.0.0.1:3000/`.
 
 Set `ANDROID_HOME` to your SDK directory or configure `sdk.dir` in `android/local.properties`. Then build and install:
@@ -215,7 +252,7 @@ The API avoids proxying photo bytes: the phone uploads directly to storage. Each
 - **Encryption:** queued photos use AES-GCM with an Android Keystore key. The worker decrypts them before uploading JPEGs to private storage. Local encryption does not provide end-to-end encryption for server-stored photos; configure HTTPS and storage encryption separately.
 - **Offline behavior:** once a trip starts, route detection, alarms, and stop logic run locally. Alert, event, and photo workers wait for connectivity and retry failures. Initial registration, route lookup, and trip creation require the backend. There is no direct-device SMS fallback.
 - **Retention:** no automatic evidence deletion occurs, and local encrypted files remain after upload. An authenticated endpoint deletes selected server evidence; a complete in-app evidence-management screen is not implemented. Avoid storage lifecycle rules if evidence must remain indefinitely.
-- **Sharing:** emergency SMS includes `/e/<shareToken>`. Anyone holding that link can view the latest uploaded location and up to 100 recent evidence entries. Refresh the page for new data. Object read/upload URLs expire after five minutes; trip share tokens currently have no expiry mechanism.
+- **Sharing:** emergency SMS includes `/e/<shareToken>`. Anyone holding that link can view the latest uploaded location and up to 100 verified photos. The location updates automatically. Refresh the page to check for new photos. Object read/upload URLs expire after five minutes; trip share tokens currently have no expiry mechanism.
 - **Authentication and retries:** APIs use per-installation bearer tokens stored as peppered hashes on the server. Incident operations check trip ownership. Client identifiers provide request-level idempotency. SMS retries skip recipients whose provider acceptance was recorded, and a timeout or interruption before recording acceptance can still lead to a repeat message.
 
 ## API overview
@@ -228,12 +265,15 @@ Paths are relative to the server origin. All `/api/v1` endpoints require `Author
 | `POST` | `/api/v1/devices/register` | Register an installation or retry with the same registration credential. |
 | `GET` | `/api/v1/places/search?q=...` | Search destinations through Google Places. |
 | `POST` | `/api/v1/routes` | Compute driving routes with optional waypoints. |
-| `POST` | `/api/v1/trips` | Create or retry a trip registration with contacts. |
+| `POST` | `/api/v1/trips` | Identical retries reuse the trip without consuming quota. Changes to the route, passenger, destination, contact numbers or alert preferences return 409. |
 | `POST` | `/api/v1/trips/{tripId}/events` | Store an incident event and update the trip location when the event is newer. |
-| `POST` | `/api/v1/trips/{tripId}/alerts` | Queue an `early_warning` or `emergency` SMS job. A manual emergency alert can omit location when GPS has supplied no fix. |
+| `POST` | `/api/v1/trips/{tripId}/alerts` | Queue an `early_warning` or `emergency` SMS job. A manual SOS can omit location when GPS has supplied no fix. Use a new idempotency key for each confirmed SOS and reuse that key for its retries. |
+| `GET` | `/api/v1/trips/{tripId}/alerts?idempotencyKey=...` | Check an alert job on the registered device. Status is `pending`, `processing`, `sent` or `failed`. A sent job means the SMS provider accepted the messages. Handset delivery is unconfirmed. |
 | `POST` | `/api/v1/trips/{tripId}/evidence/presign` | Register metadata and obtain an upload URL. The PUT must match the declared content type and byte length. Changing either on a retry returns HTTP 409. |
 | `DELETE` | `/api/v1/evidence/{evidenceId}` | Delete an owned server evidence object and row. |
-| `GET` | `/e/{shareToken}` | Render incident location and photos using the share token. |
+| `GET` | `/e/{shareToken}` | Show the latest location immediately and load up to 100 verified photos separately. |
+
+The private trip page checks `GET /e/{shareToken}/location` every 10 seconds while visible. Fixes dated more than two minutes ahead cannot replace a reliable location. The SMS worker refreshes the map link before sending.
 
 Request shapes are defined in Android's [`ApiModels.kt`](android/app/src/main/java/com/routeguard/app/network/ApiModels.kt) and validated by the server handlers. Apply database migrations and upgrade the API before distributing an updated Android app. Older installed apps can keep their registered device token. A legacy installation that lost its original token cannot retry registration against the same installation ID without its credential.
 
@@ -279,4 +319,6 @@ The native app is designed to monitor an armed trip with the screen locked, subj
 
 Several specification items remain future work: a PWA route monitor, video recording/later upload, automatic arrival handling, full contact/evidence management screens, and SMS delivery receipts. Twilio acceptance means the provider accepted the request; it does not prove delivery to a contact.
 
-The service can reload an active trip from Room after recreation, but currently constructs a fresh safety state machine. It does not restore an interrupted alarm's in-memory timers and escalation stage. Process-restart recovery remains incomplete.
+Android controls when a killed service restarts. Reopening Home Safe also requests monitoring for an unfinished trip. Recovery restores confirmed incidents and their original deadlines, keeps confirmed stops quiet and starts partial confirmation windows over. Time while the process is absent can delay alerts. If tracking is unavailable, restore precise location access and reopen the app.
+
+On startup, Home Safe checks for unscheduled or interrupted incident events and encrypted photo uploads. Retries keep the original event or photo ID and request a fresh upload URL for each photo. Completed and exhausted uploads stay out of the queue.

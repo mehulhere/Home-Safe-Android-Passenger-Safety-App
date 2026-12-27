@@ -8,7 +8,7 @@ Future companion: Limited PWA
 
 RouteGuard is a personal travel-safety application for passengers. Before a trip, the passenger selects the exact expected driving route. While the trip is armed, the application continues monitoring location when the screen is locked or the passenger falls asleep.
 
-When reliable location readings remain outside the selected route for five seconds, RouteGuard starts a loud local alarm, strong vibration, and spoken instructions asking the driver to stop. If the vehicle remains in motion, the application escalates through timed warnings, alerts emergency contacts, and opens the appropriate emergency number in Android's system dialer.
+When sustained travel away from, backward along or alongside the selected route is confirmed, RouteGuard starts a loud local alarm, strong vibration, and spoken instructions asking the driver to stop. If the vehicle remains in motion, the application escalates through timed warnings, alerts emergency contacts, and opens the appropriate emergency number in Android's system dialer.
 
 The initial release supports:
 
@@ -149,11 +149,11 @@ The allowed route corridor is:
 
 The exact constants must remain configurable so field testing can tune them without rewriting the state machine.
 
-### 6.3 Five-Second Confirmation
+### 6.3 Confirming a deviation
 
 The trip enters `Suspected deviation` when an eligible point is outside the corridor.
 
-The deviation becomes confirmed only when:
+Confirmation of a corridor departure requires all of the following.
 
 - The trip remains outside the corridor for at least five continuous seconds.
 - At least three eligible off-route readings were received.
@@ -161,9 +161,13 @@ The deviation becomes confirmed only when:
 
 If the location provider cannot deliver three reliable readings in five seconds, confirmation waits rather than treating missing data as proof of deviation. A gap longer than five seconds expires the partial proof; after GPS recovery, the app requires a new five-second window and three fresh eligible off-route readings.
 
+A sustained large separation or a credible outward heading can confirm at the minimum duration. Ambiguous offsets require further observation. A stationary startup fix repeated at a modest offset is insufficient. Reissued identical coordinates without measured movement cannot independently confirm a departure, even for a large offset. After an outage, corroborate a questionable jump before changing the trusted location.
+
+The phone also detects sustained backtracking and persistent parallel travel inside the corridor. Both require multiple moving fixes over longer windows. An isolated side jump followed by an unusually tight cluster within GPS uncertainty temporarily weakens parallel-road evidence while that jump remains in the sample history. Ambiguous overlapping legs must not count as evidence of reverse travel. A different road to the same destination remains a change from the selected plan.
+
 ### 6.4 Return to Route
 
-Before emergency escalation begins, two consecutive eligible on-route readings cancel the suspected deviation.
+One eligible on-route reading clears an unconfirmed corridor departure.
 
 After the alarm begins, returning to the route does not silently dismiss the alarm. The passenger must acknowledge the event.
 
@@ -196,8 +200,8 @@ The timings below begin after route deviation has already been confirmed.
 
 If the vehicle has not been stopped for five continuous seconds:
 
-- Announce `Please stop the car within 10 seconds or I will call emergency services and inform my emergency contacts.`
-- Send an early-warning contact alert if enabled.
+- Ask the driver to stop now and explain that the emergency dialer will open if movement continues.
+- Request an enabled early warning once the trial contact rule is met during Stage B or C.
 - Continue alarm and vibration.
 - Start a visible and spoken 10-second countdown.
 
@@ -210,12 +214,16 @@ If the vehicle has not been stopped for five continuous seconds:
 ### Stage D: Emergency Escalation, `T+25 seconds`
 
 - Announce `Calling emergency services.`
-- Send the final emergency alert to all configured contacts.
+- Request the emergency alert for opted-in contacts once the trial contact rule is met.
 - Include current location, selected destination, deviation point, time, speed, battery level, and a live tracking link when available.
 - Open Android's system dialer with `112` or `911` prefilled.
 - Keep alarm, vibration, tracking, and contact-location updates active until the passenger ends the trip.
 
 ## 9. Emergency Contact Messaging
+
+**Trial behavior.** Require sustained corroboration after a local alarm for both automatic contact messages. If it arrives late, request only the current stage. Keep manual SOS, local alarms and dialer behavior independent. Preserve the original detector measurements and effects for tuning. See the [implementation thresholds](docs/LLD.md).
+
+**Recording consent.** Offer separate, initially off settings for protected journeys and silent tests. Each opt-in covers every subsequent trip started in its mode until disabled. Retain precise trip data privately on the device with explicit labeling, export and deletion controls. Silent recording never dispatches safety effects.
 
 ### 9.1 Recommended Delivery Architecture
 
@@ -519,7 +527,8 @@ Acceptance criteria:
 
 - Route-point distance calculations for straight, curved, and multi-segment polylines.
 - Accuracy-adjusted corridor boundaries.
-- Five-second and three-reading deviation confirmation.
+- Minimum five seconds and three readings for corridor departures, with longer observation for uncertain offsets.
+- Backtracking, planned return legs, sustained parallel movement, stationary drift and recovery from a bad fix.
 - Timer reset when an on-route reading arrives.
 - Stop detection using speed.
 - Stop detection using displacement fallback.

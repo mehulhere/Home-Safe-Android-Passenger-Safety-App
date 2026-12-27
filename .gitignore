@@ -16,3 +16,10 @@ server/.env.local
 server/data/
 *.log
 *.tsbuildinfo
+*.p8
+*.p12
+*.mobileprovision
+*.xcuserstate
+xcuserdata/
+DerivedData/
+home-safe-trips*.zip
