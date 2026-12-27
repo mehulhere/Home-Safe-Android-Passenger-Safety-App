@@ -130,6 +130,11 @@ static BOOL roomAvailable(void) {
 - (NSUInteger)sensorCount { @synchronized (self) { return _sensorCount; } }
 - (BOOL)highFidelity { @synchronized (self) { return _sensorLog && [_motionStatus isEqual:@"incomplete"]; } }
 
+- (BOOL)markProtectedTrip {
+    _meta[@"protectedTrip"] = @YES;
+    return [self checkpoint];
+}
+
 - (void)addLocation:(CLLocation *)fix {
     NSTimeInterval now = uptime(), epoch = fix.timestamp.timeIntervalSince1970;
     // Core Location stamps wall time. Convert each batch member separately to the motion clock.

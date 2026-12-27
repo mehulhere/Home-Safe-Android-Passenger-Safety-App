@@ -292,3 +292,44 @@ static void drawTrack(NSArray<CLLocation *> *fixes, CGFloat w, CGFloat h) {
     CGContextRestoreGState(c);
 }
 @end
+
+@implementation HSRoutePreview
+- (void)drawRect:(CGRect)rect {
+    CGFloat w = self.bounds.size.width, h = self.bounds.size.height;
+    [adaptive(0xE9EFF9,0x142541) setFill]; UIRectFill(self.bounds);
+    for (int x=0; x<w; x+=16) for (int y=0; y<h; y+=16)
+        circle(CGPointMake(x,y),1,[HSMuted() colorWithAlphaComponent:.20]);
+    if (_points.count < 2) return;
+    CLLocationCoordinate2D center = _points.firstObject.coordinate;
+    double k = cos(center.latitude * M_PI / 180.);
+    CGPoint (^project)(CLLocation *) = ^CGPoint(CLLocation *p) {
+        return CGPointMake((p.coordinate.longitude-center.longitude)*k, center.latitude-p.coordinate.latitude);
+    };
+    CGRect bounds = CGRectZero;
+    for (CLLocation *p in _points) {
+        CGPoint q = project(p);
+        bounds = CGRectUnion(bounds,CGRectMake(q.x,q.y,0,0));
+    }
+    if (_position) {
+        CGPoint q = project(_position);
+        bounds = CGRectUnion(bounds,CGRectMake(q.x,q.y,0,0));
+    }
+    CGFloat scale = MIN((w-66)/MAX(.00025,bounds.size.width),(h-66)/MAX(.00025,bounds.size.height));
+    CGPoint (^pixel)(CLLocation *) = ^CGPoint(CLLocation *p) {
+        CGPoint q = project(p);
+        return CGPointMake(w/2+(q.x-CGRectGetMidX(bounds))*scale,h/2+(q.y-CGRectGetMidY(bounds))*scale);
+    };
+    UIBezierPath *route = [UIBezierPath bezierPath];
+    [route moveToPoint:pixel(_points.firstObject)];
+    for (CLLocation *p in _points) [route addLineToPoint:pixel(p)];
+    line(route,9,UIColor.whiteColor); line(route,5,HSBlue());
+    CGPoint finish = pixel(_points.lastObject);
+    circle(finish,10,UIColor.whiteColor); circle(finish,7,rgb(0x101E38));
+    if (_position) {
+        CGPoint here = pixel(_position);
+        UIColor *color = _alarm ? HSError() : HSBlue();
+        circle(here,19,[color colorWithAlphaComponent:.15]);
+        circle(here,11,UIColor.whiteColor); circle(here,8,color); circle(here,3,UIColor.whiteColor);
+    }
+}
+@end

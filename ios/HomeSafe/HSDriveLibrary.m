@@ -125,6 +125,7 @@ static NSString *descriptionFor(NSArray *options, NSString *key) {
         NSString *type = [drive[@"interrupted"] boolValue] ? @"Interrupted" :
             [drive[@"highFidelity"] boolValue] ? @"High fidelity" : @"Standard GPS";
         NSString *summary = [NSString stringWithFormat:@"%@ · %@ · %@ fixes", duration(drive),type,drive[@"report"][@"samples"]];
+        if ([drive[@"protectedTrip"] boolValue]) summary = [@"Protected · " stringByAppendingString:summary];
         return HSRow(table,dateTitle(drive),summary,@"car.fill",[@"view-" stringByAppendingString:drive[@"id"]]);
     }
     if (_entry && index.section == 0) {

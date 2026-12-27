@@ -13,6 +13,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Check GPS route and alarm behavior
+        run: |
+          set -euo pipefail
+          cc -std=c11 -Wall -Wextra -Werror ios/HomeSafe/HSRouteDetector.c ios/tests/route_detector_test.c -lm -o "$RUNNER_TEMP/hs-detector"
+          "$RUNNER_TEMP/hs-detector"
       - name: Build unsigned iOS device app
         shell: bash
         run: |

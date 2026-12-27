@@ -1,5 +1,6 @@
 #import "HSRecorderViewController.h"
 #import "HSDriveLibrary.h"
+#import "HSModeController.h"
 #import "HSDrive.h"
 #import "HSRecorderUI.h"
 #import <TargetConditionals.h>
@@ -221,8 +222,22 @@
     CGFloat noteHeight = ceil([note sizeThatFits:CGSizeMake(w,1000)].height)+2;
     note.frame = CGRectMake(20,y,w,noteHeight);
     [footer addSubview:note];
-    footer.frame = CGRectMake(0,0,_size.width,y+noteHeight+18+self.view.safeAreaInsets.bottom);
+    y += noteHeight + 8;
+    if (!_drive && !_pending) {
+        UIButton *modes = [UIButton buttonWithType:UIButtonTypeSystem];
+        [modes setTitle:@"Change mode" forState:UIControlStateNormal];
+        modes.accessibilityIdentifier = @"recorder-modes";
+        modes.frame = CGRectMake(20,y,w,46);
+        [modes addTarget:self action:@selector(changeMode) forControlEvents:UIControlEventTouchUpInside];
+        [footer addSubview:modes];
+        y += 46;
+    }
+    footer.frame = CGRectMake(0,0,_size.width,y+12+self.view.safeAreaInsets.bottom);
     return footer;
+}
+
+- (void)changeMode {
+    if (!_drive && !_pending) [self.navigationController setViewControllers:@[[HSModeController new]] animated:NO];
 }
 
 - (void)mark:(UIButton *)button {
