@@ -11,6 +11,7 @@ typedef struct { double t, rate; bool handling; } Motion;
 struct HSMotionCheck {
     const HSMotionModel *model;
     Motion motion[MotionCapacity];
+    HSVector smoothRate, smoothAcceleration;
     size_t head, size;
     HSMotionFix fixes[Window];
     HSPoint points[Window];
@@ -29,6 +30,11 @@ void HSCheckDestroy(HSMotionCheck *c) { free(c); }
 
 static double dot(HSVector a, HSVector b) { return a.x*b.x + a.y*b.y + a.z*b.z; }
 
+static HSVector lowPass(HSVector last, HSVector current, double weight) {
+    return (HSVector){last.x + weight*(current.x-last.x), last.y + weight*(current.y-last.y),
+                      last.z + weight*(current.z-last.z)};
+}
+
 void HSCheckMotion(HSMotionCheck *c, double t, HSVector g, HSVector rate, HSVector a) {
     if (!c || !isfinite(t) || t < 0) return;
     if (c->size && t <= c->motion[(c->head + MotionCapacity - 1) % MotionCapacity].t) return;
@@ -39,9 +45,17 @@ void HSCheckMotion(HSMotionCheck *c, double t, HSVector g, HSVector rate, HSVect
     }
     // Gravity points down. Project on world up so the sign is independent of mounting.
     double yaw = -dot(g,rate)/length;
-    // Large tilt rates, spins or jolts are unreliable evidence for vehicle yaw.
-    // Abstain rather than interpreting a passenger picking up the phone as a turn.
-    bool handling = spin - yaw*yaw > .8*.8 || fabs(yaw) > 1.1 || acceleration > .65*.65;
+    // A single bump on a mounted phone should not invalidate the next 20 s.
+    // Smooth only the handling test (80 ms time constant). Preserve unsmoothed yaw
+    // for integration and reject fast axial spins immediately, even if brief.
+    double dt = c->size ? t - c->motion[(c->head+MotionCapacity-1)%MotionCapacity].t : 1;
+    double weight = dt > .12 ? 1 : -expm1(-dt/.08);
+    c->smoothRate = lowPass(c->smoothRate,rate,weight);
+    c->smoothAcceleration = lowPass(c->smoothAcceleration,a,weight);
+    double vertical = dot(g,c->smoothRate)/length;
+    double tilt2 = dot(c->smoothRate,c->smoothRate) - vertical*vertical;
+    bool handling = tilt2 > .8*.8 || fabs(yaw) > 1.1 ||
+                    dot(c->smoothAcceleration,c->smoothAcceleration) > .65*.65;
     c->motion[c->head] = (Motion){t,yaw,handling};
     c->head = (c->head + 1) % MotionCapacity;
     if (c->size < MotionCapacity) c->size++;

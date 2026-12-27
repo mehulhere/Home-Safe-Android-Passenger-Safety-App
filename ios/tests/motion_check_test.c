@@ -8,7 +8,7 @@ static HSPoint position(double x, double y) {
     return (HSPoint){y / 111194.926645, x / 111194.926645};
 }
 
-enum Mode { Normal, Tilted, Passenger, Gap, SharedDrift, Stale, BadCourse, Jolt, Ambiguous, NoMotion, NoTurn, Sparse };
+enum Mode { Normal, Tilted, Passenger, Gap, SharedDrift, Stale, BadCourse, Jolt, Ambiguous, NoMotion, NoTurn, Sparse, SingleBump, QuickSpin };
 static HSMotionReading run(HSMotionModel *model, enum Mode mode, double turn, double speed) {
     HSPoint route[] = {position(0,0),position(3000,0)};
     HSRouteDetector *gps = HSDetectorCreate(route,2);
@@ -30,6 +30,8 @@ static HSMotionReading run(HSMotionModel *model, enum Mode mode, double turn, do
             HSVector rate = {0,0,mode==NoTurn ? 0 : yaw}, g = {0,0,-1}, a = {0,0,0};
             if (mode==Passenger && i==10) rate.x=2;
             if (mode==Jolt && i==10) a.y=1;
+            if (mode==SingleBump && i==10 && j==12) a.y=1;
+            if (mode==QuickSpin && i==10 && j==12) rate.z=2;
             if (mode==Tilted) { g=(HSVector){-1,0,0}; rate=(HSVector){yaw,0,0}; }
             HSCheckMotion(check,at,g,rate,a);
         }
@@ -41,7 +43,7 @@ static HSMotionReading run(HSMotionModel *model, enum Mode mode, double turn, do
         if (mode==Ambiguous && i==20) status.ambiguous=true;
         if (mode==Sparse && i%2) continue;
         reading=HSCheckLocation(check,status,p,t,received,5,speed,.5,course,mode==BadCourse ? -1 : 3);
-        if (i==10 && (mode==Passenger || mode==Jolt)) assert(reading.handling);
+        if (i==10 && (mode==Passenger || mode==Jolt || mode==QuickSpin)) assert(reading.handling);
         if ((mode==Normal || mode==Tilted) && i) assert(fabs(reading.yaw-yaw)<.00001);
         if (i<20) assert(!reading.confirmed);
         // This short parallel exit stays inside the ordinary corridor.
@@ -74,6 +76,8 @@ int main(int argc, char **argv) {
         assert(r.confirmed == (i==Normal || i==Tilted));
     }
     assert(run(model,Normal,-.3,12).confirmed);
+    assert(run(model,SingleBump,.3,12).confirmed);
+    assert(!run(model,QuickSpin,.3,12).confirmed);
     assert(!run(model,Normal,0,12).confirmed);
     // Sweep two orientations, both turn directions and multiple speeds.
     // Count agreement across orientations, without assuming a fixed ML recall.
