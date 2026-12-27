@@ -46,7 +46,7 @@ android {
         }
         create("website") {
             initWith(getByName("release"))
-            buildConfigField("String", "ROUTEGUARD_API_BASE_URL", "\"https://mehulpahuja.dev/\"")
+            buildConfigField("String", "ROUTEGUARD_API_BASE_URL", "\"https://api.mehulpahuja.dev/\"")
             buildConfigField("boolean", "LOCAL_ALERTS_ONLY", "true")
             applicationIdSuffix = ".recorder"
             matchingFallbacks += "release"

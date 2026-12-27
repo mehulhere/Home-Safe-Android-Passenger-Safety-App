@@ -173,7 +173,7 @@ private fun SetupScreen(
             if (BuildConfig.LOCAL_ALERTS_ONLY) {
                 Text("Delhi NCR · Emergency dialer 112", fontWeight = FontWeight.SemiBold)
                 Text("Home Safe sounds an alarm on this phone. SMS alerts and photo sharing are unavailable. You decide whether to call 112.")
-                Text("Planning sends your search, start and destination to mehulpahuja.dev. Once you start, monitoring stays on this phone.")
+                Text("Planning sends your installation ID, search, start and destination to api.mehulpahuja.dev. Once you start, monitoring stays on this phone.")
             } else if (cancelEditing == null) {
                 Text("Starting a trip shares its route and destination with the service. Location updates are shared during a safety alarm or after you send an SOS.")
             }

@@ -1,6 +1,7 @@
 """Check an exported Home Safe ZIP locally without extracting or printing positions."""
 import argparse
 from collections import Counter
+from io import BufferedReader
 import json
 from statistics import median
 from zipfile import ZipFile
@@ -21,7 +22,7 @@ def report(archive):
 
         def rows(file):
             if prefix + file in names:
-                with archive.open(prefix + file) as data:
+                with BufferedReader(archive.open(prefix + file)) as data:
                     for line in data:
                         yield json.loads(line)
 
@@ -36,14 +37,26 @@ def report(archive):
             issues.append("no usable route label")
         if meta.get("referenceId") and meta["referenceId"] + "/meta.json" not in names:
             issues.append("missing reference")
-        fixes = list(rows("fixes.ndjson"))
-        if len(fixes) != meta["report"]["samples"]:
+        # Only the intervals need to survive the scan for the exact median.
+        intervals = []
+        previous_ms = None
+        fix_count = 0
+        has_mock = bad_gps_clock = False
+        for fix in rows("fixes.ndjson"):
+            fix_count += 1
+            measured = fix["measuredMs"]
+            if fix.get("mock"):
+                has_mock = True
+            bad_gps_clock = bad_gps_clock or measured > fix["receivedMs"]
+            if previous_ms is not None:
+                intervals.append(measured - previous_ms)
+            previous_ms = measured
+        if fix_count != meta["report"]["samples"]:
             issues.append("GPS count mismatch")
-        if any(f.get("mock") for f in fixes):
+        if has_mock:
             issues.append("mock fixes")
-        if not fixes or any(f["measuredMs"] > f["receivedMs"] for f in fixes):
+        if not fix_count or bad_gps_clock:
             issues.append("missing or invalid GPS clock")
-        intervals = [b["measuredMs"] - a["measuredMs"] for a, b in zip(fixes, fixes[1:])]
         if any(v <= 0 for v in intervals):
             issues.append("non-increasing GPS clock")
         shadow = meta.get("shadow") or {}
@@ -75,7 +88,7 @@ def report(archive):
         if sum(markers.values()) != meta.get("markerCount", 0):
             issues.append("marker count mismatch")
         yield dict(drive=number, label=meta.get("label"), placement=meta.get("placement"),
-                   fixes=len(fixes), median_interval_ms=median(intervals) if intervals else None,
+                   fixes=fix_count, median_interval_ms=median(intervals) if intervals else None,
                    max_gap_ms=max(intervals, default=None), markers=markers, samples=counts,
                    sensor_gaps=shadow.get("streamGaps", {}), dropped=shadow.get("dropped", 0),
                    mean_hz={k: round((counts[k]-1)*1e9/(last[k]-first[k]), 2)

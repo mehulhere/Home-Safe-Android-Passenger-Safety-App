@@ -164,7 +164,7 @@
     } else if (!_results.count && !_busy && !_waiting) {
         _y += 8;
         [self label:@"How this works" style:UIFontTextStyleTitle2 color:HSInk()];
-        [self label:@"Search and planning send an installation ID, your query and route endpoints to mehulpahuja.dev. Monitoring runs on this iPhone, including while locked."
+        [self label:@"Search and planning send an installation ID, your query and route endpoints to api.mehulpahuja.dev. Monitoring runs on this iPhone, including while locked."
                style:UIFontTextStyleBody color:HSMuted()];
         [self label:@"A sustained detour can trigger a local alarm. You decide whether to call 112. HomeSafe cannot alert contacts or share photos."
                style:UIFontTextStyleBody color:HSMuted()];

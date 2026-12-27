@@ -4,7 +4,7 @@
 #include <math.h>
 #include <stdlib.h>
 
-static NSString *const api = @"https://mehulpahuja.dev/api/v1/";
+static NSString *const api = @"https://api.mehulpahuja.dev/api/v1/";
 static NSString *const invalidResponse = @"Home Safe couldn’t read the map data. Please try again.";
 
 static NSDictionary *dictionary(id value) {

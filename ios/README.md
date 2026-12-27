@@ -4,7 +4,7 @@ The iOS 17+ app uses UIKit. Choose **Passenger safety** or **Drive recorder** at
 
 ## Passenger safety
 
-1. Search for a destination in Delhi NCR. Selecting a result requests precise location and calculates driving routes on the [same server as Android](https://mehulpahuja.dev/api/v1/health). Check the destination and route outline. Data © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright). Times are estimates. A road near a campus may not be its entrance.
+1. Search for a destination in Delhi NCR. Selecting a result requests precise location and calculates driving routes on the [same server as Android](https://api.mehulpahuja.dev/api/v1/health). Check the destination and route outline. Data © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright). Times are estimates. A road near a campus may not be its entrance.
 2. Optionally enable **Record protected trips** and **High fidelity**. These choices persist separately from recorder preferences. **Stop recording only** leaves monitoring running. Review completed recordings in **Drive recorder → Saved drives**.
 3. Choose **Begin protected trip** with a device passcode and notification alerts and sound enabled. A sustained deviation triggers local notifications, vibration and spoken warnings. GPS loss pauses route checks and preserves an existing alarm. Stopping can quiet an alarm without ending the trip. **Call 112** requires confirmation and never dials automatically. Ending a protected trip uses Face ID, Touch ID or the device passcode.
 

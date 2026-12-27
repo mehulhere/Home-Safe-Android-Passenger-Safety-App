@@ -4,7 +4,7 @@ The [Android download](https://mehulpahuja.dev/home-safe.apk) opens with two mod
 
 | Mode | What happens | Network use |
 | --- | --- | --- |
-| **Passenger safety** | Choose a driving route in Delhi NCR. The phone monitors GPS, sounds a local alarm for a sustained deviation and can open the 112 dialer. You place the call. | Search and planning send an installation identifier, query and route endpoints to mehulpahuja.dev. Monitoring runs on the phone. |
+| **Passenger safety** | Choose a driving route in Delhi NCR. The phone monitors GPS, sounds a local alarm for a sustained deviation and can open the 112 dialer. You place the call. | Search and planning send an installation ID, query and route endpoints to the Home Safe server. Version 0.1.3 uses mehulpahuja.dev through Cloudflare. New builds use api.mehulpahuja.dev directly. Monitoring runs on the phone. |
 | **Drive recorder** | Opt in to save GPS and optional motion data for review or export. No alarms or contact alerts. | Recording works offline. |
 
 **The public APK cannot send SMS, share location with contacts or capture incident photos.** The full configuration described below supports those features with a separate backend setup. The public route preview shows the path without a street basemap. Verify your destination before starting. A device screen lock is required to end protection.
@@ -323,7 +323,9 @@ The regular release variant is unsigned. The website build uses a separate ident
 
 ### Delhi NCR routing
 
-The website variant connects to `https://mehulpahuja.dev/api/v1/`. Its reverse proxy allows only health, installation registration, place search and driving routes. Keep PostgreSQL and OSRM on loopback, disable query logging and use `SMS_PROVIDER=disabled`. The SMS worker, incident pages and object storage are outside this deployment. The health check covers the database. Test a search and route separately after a map refresh.
+The Android website build and iPhone client target `https://api.mehulpahuja.dev/api/v1/`. Before publishing a build, verify HTTPS and test registration, search and a route on this hostname. Older installations still use `https://mehulpahuja.dev/api/v1/`. Serve both paths from the same backend without redirecting or caching API requests. The iPhone client rejects redirects. Both hosts must accept the same installation credentials and apply registration limits using the original client IP.
+
+The reverse proxy allows only health, installation registration, place search and driving routes. Keep PostgreSQL and OSRM on loopback, disable query logging and use `SMS_PROVIDER=disabled`. The SMS worker, incident pages and object storage are outside this deployment. The health check covers the database. Test a search and route separately after a map refresh.
 
 Map data © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright), licensed under ODbL 1.0. The [place extraction script](server/scripts/places.py) and the following recipe describe how to reproduce the regional data from the [northern](https://download.geofabrik.de/asia/india/northern-zone/northern-zone-261226.osm.pbf) and [central](https://download.geofabrik.de/asia/india/central-zone/central-zone-261226.osm.pbf) Geofabrik extracts dated 26 December 2026. Use Osmium CLI, Python with osmium 4.4.0 and OSRM 26.11.0 with the standard car profile. Run from the repository root in a clean workspace with the two downloads. Keep generated map files outside Git.
 
