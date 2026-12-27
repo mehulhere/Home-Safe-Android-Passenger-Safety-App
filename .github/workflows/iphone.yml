@@ -1,0 +1,41 @@
+name: Build Home Safe for iPhone
+on:
+  push:
+    branches: [codex/ios]
+    paths: ["ios/**", ".github/workflows/iphone.yml"]
+permissions:
+  contents: read
+jobs:
+  iphone:
+    runs-on: macos-26
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build unsigned iOS device app
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          xcodebuild -project ios/HomeSafe.xcodeproj -scheme HomeSafe -configuration Release \
+            -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/Derived" \
+            ARCHS=arm64 CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY='' build
+          app="$RUNNER_TEMP/Derived/Build/Products/Release-iphoneos/HomeSafe.app"
+          test -x "$app/HomeSafe"
+          test "$(xcrun lipo -archs "$app/HomeSafe")" = arm64
+          xcrun vtool -show-build "$app/HomeSafe" | grep -E 'platform[[:space:]]+IOS$'
+          test "$(plutil -extract DTPlatformName raw "$app/Info.plist")" = iphoneos
+          test "$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")" = com.routeguard.homesafe.recorder
+          plutil -lint "$app/Info.plist" "$app/PrivacyInfo.xcprivacy"
+          mkdir Payload
+          ditto "$app" Payload/HomeSafe.app
+          ditto -c -k --keepParent --norsrc Payload HomeSafe-unsigned.ipa
+          unzip -t HomeSafe-unsigned.ipa
+          shasum -a 256 HomeSafe-unsigned.ipa
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: HomeSafe-iPhone
+          path: HomeSafe-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 1
