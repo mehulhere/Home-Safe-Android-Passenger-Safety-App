@@ -26,7 +26,7 @@ class Recorder(unittest.TestCase):
         env = dict(os.environ, ISIM_DATA=str(self.device), ISIM_ANIMATIONS="0", ISIM_SKIP_LAUNCH_SCREEN="1",
                    ISIM_LOCATION_PERMISSION=permission, ISIM_LOCATION=location)
         result = subprocess.run(["isim", "run", str(APP), "--os", os_version, "--headless", "--script",
-                                 f"wait 0.6; {steps}; wait 0.3; dump; quit"],
+                                 f"wait 0.6; tapid recorder-mode; wait .35; {steps}; wait 0.3; dump; quit"],
                                 env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=55)
         self.assertEqual(result.returncode, 0, result.stdout[-1700:])
         return result.stdout
@@ -93,7 +93,7 @@ class Recorder(unittest.TestCase):
         env = dict(os.environ, ISIM_DATA=str(self.device), ISIM_LOCATION_PERMISSION="wheninuse",
                    ISIM_LOCATION=ROUTE, ISIM_ANIMATIONS="0")
         subprocess.run(["isim", "install", str(APP)], env=env, check=True, capture_output=True, timeout=30)
-        steps = ("wait 1.2; launch com.routeguard.homesafe.recorder; wait 1.4; tapid consent; tapid high; "
+        steps = ("wait 1.2; launch com.routeguard.homesafe.recorder; wait 1.4; tapid recorder-mode; wait .4; tapid consent; tapid high; "
                  "tapid start; wait 2; lock; wait 8; unlock; wait 1.5; tapid stop; wait 0.6; quit")
         result = subprocess.run(["isim", "boot", "--headless", "--script", steps], env=env, text=True,
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=55, check=True)

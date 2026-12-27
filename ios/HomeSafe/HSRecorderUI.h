@@ -15,3 +15,9 @@ UITableViewCell *HSRow(UITableView *table, NSString *title, NSString *detail, NS
 - (instancetype)initWithWidth:(CGFloat)width top:(CGFloat)top height:(CGFloat)screenHeight recording:(BOOL)recording;
 - (void)plot:(NSArray<CLLocation *> *)fixes;
 @end
+
+@interface HSRoutePreview : UIView
+@property (nonatomic, copy) NSArray<CLLocation *> *points;
+@property (nonatomic, strong) CLLocation *position;
+@property (nonatomic) BOOL alarm;
+@end

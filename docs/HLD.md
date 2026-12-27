@@ -1,6 +1,6 @@
 # Home Safe high-level design
 
-This document covers the Android app and server. The [iPhone recorder](../ios/README.md) is a separate offline app. The full configuration below includes optional services unavailable in the public Android build.
+This document covers the mobile clients and server. The Android sections describe the full configuration unless marked otherwise. The full configuration below includes optional services unavailable in the public Android build.
 
 [Project overview](../README.md) · [Low-level design](LLD.md)
 
@@ -9,6 +9,10 @@ Home Safe protects an Android passenger who has selected the driving route they 
 On protected trips, a separate [live sensor check](../android/app/src/main/java/com/routeguard/app/field/LiveFusion.kt) can confirm an additional alarm from simultaneous satellite and motion-model evidence. It runs on-device in memory. It cannot veto the original GPS detector. A separate [sparse GPS history](../android/app/src/main/java/com/routeguard/app/core/IndependentGps.kt) also evaluates trusted callbacks during dense sampling. Every alarm source shares incident persistence, the alarm clock, stop detection and the contact evidence policy. A [120-second observer](../android/app/src/main/java/com/routeguard/app/field/ParallelReview.kt) can report an alternative outcome in the opt-in archive. It has no connection to the alarm controls.
 
 Protected trips and the in-app drive recorder each have a separate, persistent recording opt-in. Each saves trips locally for passenger review, labeling and explicit export. The offline replay runs without dispatching any safety effects. Each mode also offers separate opt-in sensor collection and on-device shadow scoring. A bounded queue carries sensor samples to the recording writer. Shadow outcomes stay in the local recording archive. The production alarm, contact policy, manual SOS and backend never consume them. The silent recorder provides no protection. [Recording instructions](../README.md#optional-local-trip-recording)
+
+## iPhone TestFlight build
+
+[HomeSafe for iPhone](../ios/README.md) shares installation registration, place search and car routing with the website APK. Both clients use local alarms and user-confirmed emergency calling. Neither sends SMS or captures photos in this configuration. The native iPhone detector uses Core Location GPS evidence. The separate Android satellite and motion paths are unavailable. Recording motion is optional and independent of alerting.
 
 ## Website build
 

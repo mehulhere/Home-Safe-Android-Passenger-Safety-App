@@ -200,11 +200,11 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.0;
+				MARKETING_VERSION = 1.1;
 				PRODUCT_BUNDLE_IDENTIFIER = com.routeguard.homesafe.recorder;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				TARGETED_DEVICE_FAMILY = 1;
-				OTHER_LDFLAGS = ("$(inherited)", "-framework", UIKit, "-framework", Foundation, "-framework", CoreLocation, "-framework", CoreMotion, "-framework", CoreGraphics, "-framework", QuartzCore, );
+				OTHER_LDFLAGS = ("$(inherited)", "-framework", UIKit, "-framework", Foundation, "-framework", CoreLocation, "-framework", CoreMotion, "-framework", CoreGraphics, "-framework", QuartzCore, "-framework", Security, "-framework", LocalAuthentication, "-framework", UserNotifications, "-framework", AudioToolbox, "-framework", AVFoundation, );
 			};
 			name = Release;
 		};
@@ -281,11 +281,11 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.0;
+				MARKETING_VERSION = 1.1;
 				PRODUCT_BUNDLE_IDENTIFIER = com.routeguard.homesafe.recorder;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				TARGETED_DEVICE_FAMILY = 1;
-				OTHER_LDFLAGS = ("$(inherited)", "-framework", UIKit, "-framework", Foundation, "-framework", CoreLocation, "-framework", CoreMotion, "-framework", CoreGraphics, "-framework", QuartzCore, );
+				OTHER_LDFLAGS = ("$(inherited)", "-framework", UIKit, "-framework", Foundation, "-framework", CoreLocation, "-framework", CoreMotion, "-framework", CoreGraphics, "-framework", QuartzCore, "-framework", Security, "-framework", LocalAuthentication, "-framework", UserNotifications, "-framework", AudioToolbox, "-framework", AVFoundation, );
 			};
 			name = Debug;
 		};

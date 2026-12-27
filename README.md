@@ -9,7 +9,7 @@ The [Android download](https://mehulpahuja.dev/home-safe.apk) opens with two mod
 
 **The public APK cannot send SMS, share location with contacts or capture incident photos.** The full configuration described below supports those features with a separate backend setup. The public route preview shows the path without a street basemap. Verify your destination before starting. A device screen lock is required to end protection.
 
-The separate [iPhone drive recorder](ios/README.md) captures offline GPS and motion data for analysis. It does not provide protection or send alerts.
+[HomeSafe for iPhone](ios/README.md) also offers **Passenger safety** and **Drive recorder**. The iOS 17+ TestFlight build uses the same Delhi NCR backend. Its local detector uses Core Location. Android’s separate satellite and motion fusion and its simulation results do not transfer to this build. The iPhone app asks for confirmation before opening Phone for 112. SMS and photo sharing are unavailable.
 
 ## What happens during an incident in the full configuration
 

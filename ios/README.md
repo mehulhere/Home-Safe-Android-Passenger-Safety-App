@@ -1,6 +1,18 @@
 # Home Safe for iPhone
 
-This native Objective-C and UIKit target records offline drives. It has no protected trips, deviation detector, emergency calls, contact alerts, network client or automatic uploads. It is separate from the Android APK.
+The iOS 17+ app uses UIKit. Choose **Passenger safety** or **Drive recorder** at launch. The same TestFlight bundle updates the existing recorder and retains its local library. Use **Change mode** while idle.
+
+## Passenger safety
+
+1. Search for a destination in Delhi NCR. Selecting a result requests precise location and calculates driving routes on the [same server as Android](https://mehulpahuja.dev/api/v1/health). Check the destination and route outline. Data © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright). Times are estimates. A road near a campus may not be its entrance.
+2. Optionally enable **Record protected trips** and **High fidelity**. These choices persist separately from recorder preferences. **Stop recording only** leaves monitoring running. Review completed recordings in **Drive recorder → Saved drives**.
+3. Choose **Begin protected trip** with a device passcode and notification alerts and sound enabled. A sustained deviation triggers local notifications, vibration and spoken warnings. GPS loss pauses route checks and preserves an existing alarm. Stopping can quiet an alarm without ending the trip. **Call 112** requires confirmation and never dials automatically. Ending a protected trip uses Face ID, Touch ID or the device passcode.
+
+**No SMS, contact updates or photo sharing.** Do not rely on the app as your only safety measure. TestFlight behavior depends on the phone, volume, Focus and background scheduling. An interrupted trip reopens on launch. Monitoring does not run while the process is terminated. Recording interrupted by termination stays marked incomplete.
+
+Planning uses HTTPS for registration, search and routes. The server retains a random installation identifier and token hash. The credential stays in the device Keychain. Search text and route endpoints are processed for the request. Monitoring and recordings never stream to the server. The app keeps an active route in backup-excluded Application Support for recovery and removes it after authenticated stop.
+
+[HSRouteDetector](HomeSafe/HSRouteDetector.c) implements GPS corridor, progressive departure, reverse and parallel travel, sparse sampling, stop checks and GPS gaps. This port lacks Android’s separate satellite and motion fusion. High-fidelity motion samples support offline analysis. Android simulation metrics do not establish iPhone accuracy.
 
 ## Run from Linux
 
@@ -16,11 +28,13 @@ From the repository root, run the following commands individually.
 ./ios/run-isim.sh test
 ```
 
+For standalone detector tests, run `cc -std=c11 ios/HomeSafe/HSRouteDetector.c ios/tests/route_detector_test.c -lm -o /tmp/hs-detector && /tmp/hs-detector`.
+
 The interactive device uses a dedicated data directory. Set `ISIM_LOCATION` to a simulated route for a moving drive. The tests set this automatically, grant or deny permission, and check the ZIP against the [existing inspector](../android/simulation/inspect_drives.py). Use Xcode on macOS with the iOS 17 or newer SDK and your own signing team to build for an actual iPhone. The Linux simulator product cannot be installed on a phone. The GitHub Actions workflow builds the device app on macOS when iOS files or the workflow change on `codex/ios`. Only that branch can use the signing environment. The `HOME_SAFE_TESTFLIGHT` setting controls signing verification (`verify`) and upload (`enabled`). Updates to `main` do not trigger a TestFlight upload.
 
 ## Record and export
 
-1. Tap **Allow trip recording**, optionally turn on **High fidelity**, then tap **Start drive**. The default is standard GPS. Grant precise location while using the app. The preferences persist. Each drive starts manually.
+1. Select **Drive recorder**. Tap **Allow trip recording**, optionally turn on **High fidelity**, then tap **Start drive**. The default is standard GPS. Grant precise location while using the app. The preferences persist. Each drive starts manually.
 2. As a passenger, mark events such as moving the phone, taking a turn, or leaving and rejoining the route. Turning off the **High fidelity** switch stops the extra streams immediately. Location continues until you stop, permission is lost, space runs low or the eight-hour limit is reached.
 3. **Stop and save**, select the phone placement, and label the actual route. Choose **Use as reference** on a completed drive with at least two fixes labeled **Followed route**. A repeat links to its reference for later analysis.
 4. In **Saved drives**, choose **Export recordings**. Choose a private destination in Files. The ZIP contains precise locations and times, is unencrypted, and must be under 4 GiB. Deleting local recordings leaves exports intact. Delete linked repeats before their reference.

@@ -1,8 +1,14 @@
 # Home Safe low-level design
 
-This document covers the Android app and server. The [iPhone recorder](../ios/README.md) is a separate offline app. The contracts below describe source behavior. The full configuration below includes optional services unavailable in the public Android build.
+This document covers the mobile clients and server. The Android sections describe the full configuration unless marked otherwise. The contracts below describe source behavior. The full configuration below includes optional services unavailable in the public Android build.
 
 [High-level design](HLD.md) · [Project overview](../README.md)
+
+## iPhone trip lifecycle
+
+[Mode selection](../ios/HomeSafe/HSModeController.m) replaces the navigation root. The recorder retains its own library and settings. [Passenger safety](../ios/HomeSafe/HSSafetyController.m) requests precise GPS after destination selection. [The HTTPS client](../ios/HomeSafe/HSPlannerClient.m) stores an installation credential in Keychain, rejects redirects and ignores superseded responses. The controller requires alerts, sound and device authentication capability, and asks the passenger to review the route again if the origin moves 25 metres.
+
+[The protected session](../ios/HomeSafe/HSProtectedTrip.m) stores a backup-excluded route and alarm state for recovery. Confirmed alarms survive GPS loss. Core Location callbacks feed [the portable GPS detector](../ios/HomeSafe/HSRouteDetector.c). Its projected progress and independent sparse samples use the same GPS stream. They cannot detect every shared error. Background execution depends on iOS. After termination, monitoring resumes only when reopened. [Authenticated stop](../ios/HomeSafe/HSSafetyController.m) removes the temporary route. Explicitly opted-in recordings remain in the local library.
 
 ## Website build
 

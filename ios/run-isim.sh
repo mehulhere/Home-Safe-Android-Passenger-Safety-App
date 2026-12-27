@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run the recorder without installing project tooling into the host OS.
+# Run HomeSafe without installing project tooling into the host OS.
 set -euo pipefail
 cd "$(dirname "$0")"
 base="${HOME_SAFE_ISIM:-$HOME/.local/share/home-safe/ios-test}"
@@ -11,6 +11,7 @@ export ISIM_DATA="${ISIM_DATA:-$base/recorder-device}"
 mkdir -p "$ISIM_DATA"
 isim build -project HomeSafe.xcodeproj -scheme HomeSafe
 if [[ "${1:-}" == test ]]; then
+    python3 -B test_safety.py
     exec python3 -B test_recorder.py
 fi
 exec isim run build/HomeSafe.app "$@"

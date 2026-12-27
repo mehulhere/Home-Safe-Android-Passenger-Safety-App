@@ -10,6 +10,7 @@
 @property (atomic, readonly) BOOL failed;
 @property (nonatomic, readonly) NSUInteger sensorCount;
 - (instancetype)initHighFidelity:(BOOL)high reference:(NSString *)reference;
+- (BOOL)markProtectedTrip;
 - (void)addLocation:(CLLocation *)location;
 - (void)addHeading:(CLHeading *)heading;
 - (void)mark:(NSString *)event;
