@@ -20,7 +20,7 @@ jobs:
           xcodebuild -version
           xcodebuild -project ios/HomeSafe.xcodeproj -scheme HomeSafe -configuration Release \
             -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/Derived" \
-            ARCHS=arm64 CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY='' build
+            ARCHS=arm64 CURRENT_PROJECT_VERSION="$GITHUB_RUN_NUMBER" CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY='' build
           app="$RUNNER_TEMP/Derived/Build/Products/Release-iphoneos/HomeSafe.app"
           test -x "$app/HomeSafe"
           test "$(xcrun lipo -archs "$app/HomeSafe")" = arm64
@@ -39,3 +39,123 @@ jobs:
           path: HomeSafe-unsigned.ipa
           if-no-files-found: error
           retention-days: 1
+
+  testflight:
+    name: Sign and upload Home Safe to TestFlight
+    needs: iphone
+    if: github.ref == 'refs/heads/codex/ios' && (vars.HOME_SAFE_TESTFLIGHT == 'enabled' || vars.HOME_SAFE_TESTFLIGHT == 'verify')
+    runs-on: macos-26
+    timeout-minutes: 25
+    environment: home-safe-testflight
+    concurrency:
+      group: home-safe-testflight
+      cancel-in-progress: false
+    env:
+      BUNDLE_ID: com.routeguard.homesafe.recorder
+      FASTLANE_SKIP_UPDATE_CHECK: "1"
+      FASTLANE_OPT_OUT_USAGE: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: ios
+      - name: Install the distribution identity in a temporary keychain
+        env:
+          CERTIFICATE: ${{ secrets.BUILD_CERTIFICATE_BASE64 }}
+          PASSWORD: ${{ secrets.P12_PASSWORD }}
+        run: |
+          set -euo pipefail
+          umask 077
+          cd "$RUNNER_TEMP"
+          keychain="$RUNNER_TEMP/HomeSafe.keychain-db"
+          password=$(openssl rand -hex 32)
+          printf '%s' "$CERTIFICATE" | base64 -D > distribution.p12
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 1800 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          security import distribution.p12 -k "$keychain" -P "$PASSWORD" -T /usr/bin/codesign >/dev/null
+          rm distribution.p12
+          security list-keychains -d user -s "$keychain" "$HOME/Library/Keychains/login.keychain-db"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$keychain" >/dev/null
+          security find-identity -v -p codesigning "$keychain" | grep -q 'Apple Distribution:'
+          if [[ "${{ vars.HOME_SAFE_TESTFLIGHT }}" = verify ]]; then
+            echo "Distribution identity verified. TestFlight upload is not enabled." >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Get the Home Safe App Store profile
+        if: vars.HOME_SAFE_TESTFLIGHT == 'enabled'
+        env:
+          KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
+          ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
+          KEY_CONTENT: ${{ secrets.APP_STORE_CONNECT_API_KEY }}
+        run: |
+          set -euo pipefail
+          umask 077
+          cd "$RUNNER_TEMP"
+          python3 - <<'PY'
+          import json, os
+          names = {"key_id": "KEY_ID", "issuer_id": "ISSUER_ID", "key": "KEY_CONTENT"}
+          values = {key: os.environ[name] for key, name in names.items()}
+          if not all(values.values()):
+              raise SystemExit("Missing App Store Connect environment secret")
+          with open("api_key.json", "x") as f:
+              json.dump(dict(values, in_house=False, duration=1200), f)
+          PY
+          unset KEY_ID ISSUER_ID KEY_CONTENT
+          fastlane sigh --api_key_path "$RUNNER_TEMP/api_key.json" --app_identifier "$BUNDLE_ID" \
+            --platform ios --filename HomeSafe.mobileprovision --skip_install
+          security cms -D -i HomeSafe.mobileprovision > profile.plist
+          python3 - <<'PY'
+          import os, plistlib, pathlib, shutil
+          profile = plistlib.loads(pathlib.Path("profile.plist").read_bytes())
+          team, = profile["TeamIdentifier"]
+          bundle = os.environ["BUNDLE_ID"]
+          ent = profile["Entitlements"]
+          if (ent["application-identifier"] != team + "." + bundle or ent.get("get-task-allow")
+                  or "ProvisionedDevices" in profile or profile.get("ProvisionsAllDevices")):
+              raise SystemExit("Expected a Home Safe App Store profile")
+          folder = pathlib.Path.home() / "Library/Developer/Xcode/UserData/Provisioning Profiles"
+          folder.mkdir(parents=True, exist_ok=True)
+          shutil.copyfile("HomeSafe.mobileprovision", folder / (profile["UUID"] + ".mobileprovision"))
+          export = dict(method="app-store-connect", destination="export", signingStyle="manual",
+                        teamID=team, signingCertificate="Apple Distribution", manageAppVersionAndBuildNumber=False,
+                        provisioningProfiles={bundle: profile["UUID"]})
+          pathlib.Path("export.plist").write_bytes(plistlib.dumps(export))
+          PY
+      - name: Archive and verify the signed device app
+        if: vars.HOME_SAFE_TESTFLIGHT == 'enabled'
+        run: |
+          set -euo pipefail
+          team=$(plutil -extract teamID raw "$RUNNER_TEMP/export.plist")
+          uuid=$(plutil -extract UUID raw "$RUNNER_TEMP/profile.plist")
+          archive="$RUNNER_TEMP/HomeSafe.xcarchive"
+          xcodebuild -quiet -project ios/HomeSafe.xcodeproj -scheme HomeSafe -configuration Release \
+            -destination 'generic/platform=iOS' -archivePath "$archive" \
+            CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY="Apple Distribution" DEVELOPMENT_TEAM="$team" \
+            PROVISIONING_PROFILE_SPECIFIER="$uuid" CURRENT_PROJECT_VERSION="$GITHUB_RUN_NUMBER" archive
+          xcodebuild -quiet -exportArchive -archivePath "$archive" \
+            -exportOptionsPlist "$RUNNER_TEMP/export.plist" -exportPath "$RUNNER_TEMP/export"
+          cd "$RUNNER_TEMP"
+          ditto -x -k export/HomeSafe.ipa verified
+          app=verified/Payload/HomeSafe.app
+          codesign --verify --strict "$app"
+          test "$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")" = "$BUNDLE_ID"
+          test "$(plutil -extract CFBundleVersion raw "$app/Info.plist")" = "$GITHUB_RUN_NUMBER"
+          codesign -d --entitlements :- "$app" > signed.plist 2>/dev/null
+          test "$(plutil -extract application-identifier raw signed.plist)" = "$team.$BUNDLE_ID"
+      - name: Upload to TestFlight without external distribution
+        if: vars.HOME_SAFE_TESTFLIGHT == 'enabled'
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          fastlane pilot upload --api_key_path "$RUNNER_TEMP/api_key.json" --ipa export/HomeSafe.ipa \
+            --app_identifier "$BUNDLE_ID" --skip_submission --skip_waiting_for_build_processing
+      - name: Remove temporary signing files
+        if: always()
+        run: |
+          cd "$RUNNER_TEMP"
+          if [[ -f profile.plist ]]; then
+            uuid=$(plutil -extract UUID raw profile.plist)
+            rm -f "$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles/$uuid.mobileprovision"
+          fi
+          security delete-keychain "$RUNNER_TEMP/HomeSafe.keychain-db" 2>/dev/null || true
+          rm -f distribution.p12 api_key.json HomeSafe.mobileprovision profile.plist export.plist signed.plist
