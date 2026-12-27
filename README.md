@@ -311,7 +311,17 @@ Run debug lint and release packaging in separate invocations to avoid the observ
 | Android lint | `android/app/build/reports/lint-results-debug.html` |
 | Backend coverage | `server/coverage/index.html` |
 
-Release signing is not configured. Configure a keystore and signing settings before distributing a production release.
+The regular release variant is unsigned. The website build uses a separate identity and signing process.
+
+### Android website releases
+
+Every push to `main` starts [the Android workflow](.github/workflows/android.yml). A manual run on `main` can also issue a new build. Run N produces version `0.1.N` and Android version code N + 1. Retrying a run keeps the number. Failed runs can leave gaps. Keep the workflow filename stable so GitHub retains the counter.
+
+The [website APK](https://mehulpahuja.dev/home-safe.apk) installs as **Home Safe Recorder** (`com.routeguard.app.recorder`). The old test app (`com.routeguard.app`) keeps its own recordings. Export them before uninstalling it. Download and open the new APK to update the recorder. Website publication does not install it on phones. Choose **Record a drive · No alerts** for offline recording. No production backend credentials are bundled.
+
+A clean runner runs unit tests and lint, then packages the unsigned website variant. To reproduce the package locally, run `./gradlew -PwebsiteRun=1 :app:assembleWebsite` from `android/`. A separate job checks the package, version and label, signs it and verifies its pinned certificate. The `home-safe-android` GitHub environment accepts the `main` branch only. It holds `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `APK_UPLOAD_KEY`, `APK_KNOWN_HOSTS` and `APK_TARGET`. Keep a private backup of the signing key. Losing it prevents in-place updates.
+
+The server runs [receive.py](android/deploy/receive.py) as a forced SSH command with forwarding and interactive access disabled. The receiver and its private state live outside the web root on the same filesystem. It rejects older runs, checks the upload length and SHA-256, keeps the previous APK privately and atomically replaces the download. GitHub downloads it again, compares every byte and checks the [public build metadata](https://mehulpahuja.dev/home-safe.json). Keep `home-safe.apk` and `home-safe.json` intact when publishing other portfolio changes. To roll back code, revert it on `main` so Android gets a higher version code. The iOS workflow remains scoped to `codex/ios`.
 
 ## Current boundaries
 

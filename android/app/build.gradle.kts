@@ -9,6 +9,10 @@ plugins {
     jacoco
 }
 
+// GitHub keeps this number stable on a retry and increments it for each new workflow run.
+val websiteRun = providers.gradleProperty("websiteRun").map { it.toInt() }.getOrElse(0)
+require(websiteRun in 0 until 2_100_000_000)
+
 android {
     namespace = "com.routeguard.app"
     compileSdk = 37
@@ -18,8 +22,8 @@ android {
         applicationId = "com.routeguard.app"
         minSdk = 26
         targetSdk = 37
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 1 + websiteRun
+        versionName = "0.1.$websiteRun"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables.useSupportLibrary = true
@@ -38,6 +42,11 @@ android {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+        }
+        create("website") {
+            initWith(getByName("release"))
+            applicationIdSuffix = ".recorder"
+            matchingFallbacks += "release"
         }
     }
 

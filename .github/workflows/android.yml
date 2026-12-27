@@ -1,0 +1,121 @@
+name: Publish Home Safe Recorder for Android
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check upload handling and prepare Android 37
+        run: |
+          set -euo pipefail
+          python3 -B -m unittest discover -s android/deploy
+          echo "JAVA_HOME=$JAVA_HOME_17_X64" >> "$GITHUB_ENV"
+          echo "$JAVA_HOME_17_X64/bin" >> "$GITHUB_PATH"
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "platforms;android-37.0" "build-tools;37.0.0"
+      - name: Test and build without signing credentials
+        working-directory: android
+        run: |
+          set -euo pipefail
+          ./gradlew --max-workers=2 :app:testDebugUnitTest :app:lintDebug
+          ./gradlew --max-workers=2 -PwebsiteRun="$GITHUB_RUN_NUMBER" :app:assembleWebsite
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: website-unsigned
+          path: android/app/build/outputs/apk/website/app-website-unsigned.apk
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+          overwrite: true
+
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: home-safe-android
+    concurrency:
+      group: home-safe-android-publish
+      cancel-in-progress: false
+    steps:
+      - name: Skip superseded commits
+        id: head
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          head=$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)
+          if [[ "$head" == "$GITHUB_SHA" ]]; then
+            echo "current=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Skipped a superseded build." >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - if: steps.head.outputs.current == 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: website-unsigned
+      - name: Check package and version
+        if: steps.head.outputs.current == 'true'
+        run: |
+          set -euo pipefail
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "build-tools;37.0.0"
+          tools="$ANDROID_HOME/build-tools/37.0.0"
+          echo "$tools" >> "$GITHUB_PATH"
+          "$tools/aapt" dump badging app-website-unsigned.apk > badging.txt
+          grep -F "package: name='com.routeguard.app.recorder' versionCode='$((GITHUB_RUN_NUMBER + 1))' versionName='0.1.$GITHUB_RUN_NUMBER'" badging.txt
+          grep -F "application-label:'Home Safe Recorder'" badging.txt
+          if grep -q '^application-debuggable' badging.txt; then exit 1; fi
+      - name: Sign and verify the dedicated recorder certificate
+        if: steps.head.outputs.current == 'true'
+        env:
+          KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          umask 077
+          store="$RUNNER_TEMP/recorder.p12"
+          trap 'rm -f "$store"' EXIT
+          printf '%s' "$KEYSTORE" | base64 -d > "$store"
+          apksigner sign --ks "$store" --ks-key-alias homesafe --ks-pass env:STORE_PASSWORD \
+            --out home-safe.apk app-website-unsigned.apk
+          apksigner verify --print-certs home-safe.apk | grep -F 'certificate SHA-256 digest: 206b28e5369dc67dadea3eef788449c85c7aba83e0ba19a8b8b493e8565d76bc'
+      - name: Publish through the restricted upload command
+        if: steps.head.outputs.current == 'true'
+        env:
+          UPLOAD_KEY: ${{ secrets.APK_UPLOAD_KEY }}
+          KNOWN_HOSTS: ${{ secrets.APK_KNOWN_HOSTS }}
+          TARGET: ${{ secrets.APK_TARGET }}
+        run: |
+          set -euo pipefail
+          umask 077
+          dir=$(mktemp -d)
+          trap 'rm -rf "$dir"' EXIT
+          printf '%s\n' "$UPLOAD_KEY" > "$dir/key"
+          printf '%s\n' "$KNOWN_HOSTS" > "$dir/hosts"
+          digest=$(sha256sum home-safe.apk | cut -d' ' -f1)
+          size=$(stat -c %s home-safe.apk)
+          ssh -F /dev/null -i "$dir/key" -o IdentitiesOnly=yes -o BatchMode=yes \
+            -o StrictHostKeyChecking=yes -o HostKeyAlias=homesafe-website \
+            -o UserKnownHostsFile="$dir/hosts" -o ConnectTimeout=30 "$TARGET" \
+            "publish $GITHUB_RUN_NUMBER $size $digest $GITHUB_SHA" < home-safe.apk
+      - name: Compare the public download with the signed APK
+        if: steps.head.outputs.current == 'true'
+        run: |
+          set -euo pipefail
+          curl --fail --silent --show-error --retry 3 --max-time 240 \
+            https://mehulpahuja.dev/home-safe.apk -o downloaded.apk
+          cmp home-safe.apk downloaded.apk
+          digest=$(sha256sum downloaded.apk | cut -d' ' -f1)
+          curl -fsS --retry 3 https://mehulpahuja.dev/home-safe.json | \
+            jq -e --arg digest "$digest" --arg sha "$GITHUB_SHA" '.sha256 == $digest and .commit == $sha'
+          echo "Verified [Home Safe Recorder 0.1.$GITHUB_RUN_NUMBER](https://mehulpahuja.dev/home-safe.apk) · SHA-256 `$digest`" >> "$GITHUB_STEP_SUMMARY"
