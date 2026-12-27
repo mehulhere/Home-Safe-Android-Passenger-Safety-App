@@ -28,7 +28,12 @@ class GpsHealthMonitor(
 
     fun check(nowMillis: Long): GpsHealthEvent {
         val lastAcceptedAt = lastAcceptedFixAtMillis ?: return GpsHealthEvent.None
-        if (signalLost || nowMillis - lastAcceptedAt < outageMillis) return GpsHealthEvent.None
+        if (nowMillis - lastAcceptedAt < outageMillis) return GpsHealthEvent.None
+        return markLost()
+    }
+
+    fun markLost(): GpsHealthEvent {
+        if (signalLost) return GpsHealthEvent.None
         signalLost = true
         return GpsHealthEvent.SignalLost
     }

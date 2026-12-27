@@ -19,7 +19,9 @@ object RouteGeometry {
         if (polyline.size == 1) return haversineMetres(point, polyline.first())
         var nearest = Double.POSITIVE_INFINITY
         for (index in 1 until polyline.size) {
-            nearest = min(nearest, distanceToSegmentMetres(point, polyline[index - 1], polyline[index]))
+            projectSegment(point, polyline[index - 1], polyline[index]) { distance, _, _ ->
+                nearest = min(nearest, distance)
+            }
         }
         return nearest
     }
@@ -56,7 +58,12 @@ object RouteGeometry {
         return points
     }
 
-    private fun distanceToSegmentMetres(point: GeoPoint, start: GeoPoint, end: GeoPoint): Double {
+    internal inline fun projectSegment(
+        point: GeoPoint,
+        start: GeoPoint,
+        end: GeoPoint,
+        consume: (distance: Double, fraction: Double, lateral: Double) -> Unit,
+    ) {
         val latitudeReference = ((start.latitude + end.latitude + point.latitude) / 3).toRadians()
         val longitudeScale = cos(latitudeReference) * EarthRadiusMetres
         val endLongitudeDelta = wrapLongitude(end.longitude - start.longitude)
@@ -70,14 +77,15 @@ object RouteGeometry {
         val pointY = point.latitude.toRadians() * EarthRadiusMetres
         val segmentY = endY - startY
         val squaredLength = endX * endX + segmentY * segmentY
-        if (squaredLength == 0.0) return haversineMetres(point, start)
+        if (squaredLength == 0.0) return consume(haversineMetres(point, start), 0.0, 0.0)
         val projection = (pointX * endX + (pointY - startY) * segmentY) / squaredLength
         val clamped = min(1.0, max(0.0, projection))
         val nearestX = clamped * endX
         val nearestY = startY + clamped * segmentY
         val xDelta = pointX - nearestX
         val yDelta = pointY - nearestY
-        return sqrt(xDelta * xDelta + yDelta * yDelta)
+        val lateral = (endX * yDelta - segmentY * xDelta) / sqrt(squaredLength)
+        consume(sqrt(xDelta * xDelta + yDelta * yDelta), clamped, lateral)
     }
 
     private data class DecodedValue(val value: Int, val nextIndex: Int)

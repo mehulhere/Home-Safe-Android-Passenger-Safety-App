@@ -24,7 +24,10 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables.useSupportLibrary = true
         buildConfigField("String", "ROUTEGUARD_API_BASE_URL", "\"${providers.gradleProperty("routeguardApiBaseUrl").orElse("http://10.0.2.2:3000/").get()}\"")
-        manifestPlaceholders["MAPS_API_KEY"] = providers.gradleProperty("mapsApiKey").orElse("REPLACE_ME").get()
+        val mapsKey = providers.gradleProperty("mapsApiKey").orNull?.trim()
+            ?.takeUnless { it.isEmpty() || it == "REPLACE_ME" || it == "YOUR_ANDROID_MAPS_KEY" }
+        manifestPlaceholders["MAPS_API_KEY"] = mapsKey ?: "REPLACE_ME"
+        buildConfigField("boolean", "MAPS_CONFIGURED", (mapsKey != null).toString())
     }
 
     buildTypes {
@@ -70,10 +73,8 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.11.0")
     implementation("androidx.lifecycle:lifecycle-service:2.11.0")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.11.0")
-    implementation("androidx.navigation:navigation-compose:2.9.8")
     implementation("androidx.biometric:biometric:1.1.0")
     implementation("androidx.fragment:fragment-ktx:1.9.0")
-    implementation("androidx.datastore:datastore-preferences:1.2.1")
     implementation("androidx.room:room-runtime:2.8.4")
     implementation("androidx.room:room-ktx:2.8.4")
     ksp("androidx.room:room-compiler:2.8.4")
@@ -113,72 +114,46 @@ ksp {
     arg("room.schemaLocation", "$projectDir/schemas")
 }
 
+val debugCoverageClasses = fileTree(layout.buildDirectory.dir("intermediates/built_in_kotlinc/debug/compileDebugKotlin/classes")) {
+    include(
+        "com/routeguard/app/EmergencyNumberResolver*",
+        "com/routeguard/app/core/RouteGeometry*",
+        "com/routeguard/app/core/GpsHealthMonitor*",
+        "com/routeguard/app/core/GpsHealthEvent*",
+        "com/routeguard/app/core/SafetyStateMachine*",
+        "com/routeguard/app/core/VehicleMotionDetector*",
+        "com/routeguard/app/repository/AppRepository*",
+        "com/routeguard/app/evidence/EvidenceCipher*",
+        "com/routeguard/app/evidence/EvidenceCapturePolicy*",
+        "com/routeguard/app/network/DeviceAuthInterceptor*",
+        "com/routeguard/app/ui/PlannerPolicy*",
+        "com/routeguard/app/ui/ValidatedSetup*",
+    )
+}
+val debugCoverageData = fileTree(layout.buildDirectory) {
+    include(
+        "outputs/unit_test_code_coverage/debugUnitTest/testDebugUnitTest.exec",
+        "jacoco/testDebugUnitTest.exec",
+    )
+}
+
 tasks.register<JacocoReport>("jacocoDebugUnitTestReport") {
     dependsOn("testDebugUnitTest")
     reports {
         xml.required.set(true)
         html.required.set(true)
     }
-    val testedClasses = listOf(
-        "com/routeguard/app/EmergencyNumberResolver*",
-        "com/routeguard/app/core/RouteGeometry*",
-        "com/routeguard/app/core/GpsHealthMonitor*",
-        "com/routeguard/app/core/GpsHealthEvent*",
-        "com/routeguard/app/core/SafetyStateMachine*",
-        "com/routeguard/app/core/VehicleMotionDetector*",
-        "com/routeguard/app/repository/AppRepository*",
-        "com/routeguard/app/evidence/EvidenceCipher*",
-        "com/routeguard/app/evidence/EvidenceCapturePolicy*",
-        "com/routeguard/app/network/DeviceAuthInterceptor*",
-        "com/routeguard/app/ui/PlannerPolicy*",
-        "com/routeguard/app/ui/ValidatedSetup*",
-    )
-    classDirectories.setFrom(
-        fileTree(layout.buildDirectory.dir("intermediates/built_in_kotlinc/debug/compileDebugKotlin/classes")) {
-            include(testedClasses)
-            exclude("**/*ComposableSingletons*", "**/*_Impl*", "**/*JsonAdapter*")
-        },
-    )
+    classDirectories.setFrom(debugCoverageClasses.matching {
+        exclude("**/*ComposableSingletons*", "**/*_Impl*", "**/*JsonAdapter*")
+    })
     sourceDirectories.setFrom(files("src/main/java"))
-    executionData.setFrom(
-        fileTree(layout.buildDirectory) {
-            include(
-                "outputs/unit_test_code_coverage/debugUnitTest/testDebugUnitTest.exec",
-                "jacoco/testDebugUnitTest.exec",
-            )
-        },
-    )
+    executionData.setFrom(debugCoverageData)
 }
 
 tasks.register<JacocoCoverageVerification>("jacocoDebugUnitTestCoverageVerification") {
     dependsOn("testDebugUnitTest")
-    val testedClasses = listOf(
-        "com/routeguard/app/EmergencyNumberResolver*",
-        "com/routeguard/app/core/RouteGeometry*",
-        "com/routeguard/app/core/GpsHealthMonitor*",
-        "com/routeguard/app/core/GpsHealthEvent*",
-        "com/routeguard/app/core/SafetyStateMachine*",
-        "com/routeguard/app/core/VehicleMotionDetector*",
-        "com/routeguard/app/repository/AppRepository*",
-        "com/routeguard/app/evidence/EvidenceCipher*",
-        "com/routeguard/app/evidence/EvidenceCapturePolicy*",
-        "com/routeguard/app/network/DeviceAuthInterceptor*",
-        "com/routeguard/app/ui/PlannerPolicy*",
-        "com/routeguard/app/ui/ValidatedSetup*",
-    )
-    classDirectories.setFrom(
-        fileTree(layout.buildDirectory.dir("intermediates/built_in_kotlinc/debug/compileDebugKotlin/classes")) {
-            include(testedClasses)
-        },
-    )
-    executionData.setFrom(
-        fileTree(layout.buildDirectory) {
-            include(
-                "outputs/unit_test_code_coverage/debugUnitTest/testDebugUnitTest.exec",
-                "jacoco/testDebugUnitTest.exec",
-            )
-        },
-    )
+    classDirectories.setFrom(debugCoverageClasses)
+    executionData.setFrom(debugCoverageData)
     violationRules {
         rule {
             limit {

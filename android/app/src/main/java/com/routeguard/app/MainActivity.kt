@@ -2,8 +2,11 @@ package com.routeguard.app
 
 import android.Manifest
 import android.app.KeyguardManager
+import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -14,15 +17,20 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import com.routeguard.app.ui.RouteGuardApp
 import com.routeguard.app.ui.RouteGuardTheme
 import com.routeguard.app.ui.RouteGuardViewModel
+import kotlinx.coroutines.launch
 
 class MainActivity : FragmentActivity() {
     private val viewModel by viewModels<RouteGuardViewModel>()
     private var criticalPermissionsGranted by mutableStateOf(false)
+    private var deviceScreenLockSet by mutableStateOf(false)
 
     private val credentialLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
         if (it.resultCode == RESULT_OK) viewModel.stopTripAfterAuthentication()
@@ -32,11 +40,16 @@ class MainActivity : FragmentActivity() {
         ActivityResultContracts.RequestMultiplePermissions(),
     ) {
         criticalPermissionsGranted = hasCriticalPermissions()
-        viewModel.refreshOrigin()
+        if (criticalPermissionsGranted) viewModel.refreshOrigin()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                viewModel.resumeProtectionOrPlanner(criticalPermissionsGranted)
+            }
+        }
         setContent {
             val settings by viewModel.settings.collectAsStateWithLifecycle()
             val contacts by viewModel.contacts.collectAsStateWithLifecycle()
@@ -51,7 +64,12 @@ class MainActivity : FragmentActivity() {
                     suggestedCountry = EmergencyCountryDetector.suggestedCountry(this),
                     hasPermissions = criticalPermissionsGranted,
                     requestPermissions = ::requestCriticalPermissions,
+                    openAppSettings = ::openAppSettings,
+                    hasDeviceScreenLock = deviceScreenLockSet,
+                    openSecuritySettings = { startActivity(Intent(Settings.ACTION_SECURITY_SETTINGS)) },
                     saveSetup = viewModel::saveSetup,
+                    editSafetySetup = viewModel::editSafetySetup,
+                    cancelSafetySetupEdit = viewModel::cancelSafetySetupEdit,
                     searchPlaces = viewModel::searchPlaces,
                     selectDestination = viewModel::selectDestination,
                     addWaypoint = viewModel::addWaypoint,
@@ -69,10 +87,12 @@ class MainActivity : FragmentActivity() {
 
     override fun onResume() {
         super.onResume()
-        val granted = hasCriticalPermissions()
-        if (granted && !criticalPermissionsGranted) viewModel.refreshOrigin()
-        criticalPermissionsGranted = granted
+        deviceScreenLockSet = getSystemService(KeyguardManager::class.java).isDeviceSecure
+        criticalPermissionsGranted = hasCriticalPermissions()
     }
+
+    private fun openAppSettings() =
+        startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null)))
 
     private fun requestCriticalPermissions() {
         permissionLauncher.launch(buildList {

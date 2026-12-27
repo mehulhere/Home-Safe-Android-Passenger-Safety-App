@@ -1,7 +1,10 @@
 package com.routeguard.app.ui
 
+import android.content.Intent
+import androidx.compose.ui.platform.LocalContext
+import com.routeguard.app.field.FieldTestActivity
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -13,19 +16,15 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Call
-import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.Security
-import androidx.compose.material.icons.filled.Send
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -36,19 +35,20 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.unit.dp
 import com.google.android.gms.maps.CameraUpdateFactory
 import com.google.android.gms.maps.model.CameraPosition
@@ -60,6 +60,8 @@ import com.google.maps.android.compose.Marker
 import com.google.maps.android.compose.Polyline
 import com.google.maps.android.compose.rememberCameraPositionState
 import com.google.maps.android.compose.rememberUpdatedMarkerState
+import com.routeguard.app.R
+import com.routeguard.app.field.ProtectedRecordingSettings
 import com.routeguard.app.core.GeoPoint
 import com.routeguard.app.data.ActiveTripEntity
 import com.routeguard.app.data.SettingsEntity
@@ -67,10 +69,6 @@ import com.routeguard.app.data.TrustedContactEntity
 import com.routeguard.app.network.CoordinateDto
 import com.routeguard.app.network.PlaceDto
 import com.routeguard.app.network.RouteDto
-import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
-import kotlin.math.roundToInt
 
 @Composable
 fun RouteGuardApp(
@@ -81,7 +79,12 @@ fun RouteGuardApp(
     suggestedCountry: String,
     hasPermissions: Boolean,
     requestPermissions: () -> Unit,
+    openAppSettings: () -> Unit,
+    hasDeviceScreenLock: Boolean,
+    openSecuritySettings: () -> Unit,
     saveSetup: (String, String, String, String) -> Unit,
+    editSafetySetup: () -> Unit,
+    cancelSafetySetupEdit: () -> Unit,
     searchPlaces: (String) -> Unit,
     selectDestination: (PlaceDto) -> Unit,
     addWaypoint: (CoordinateDto) -> Unit,
@@ -90,13 +93,16 @@ fun RouteGuardApp(
     routePoints: (RouteDto) -> List<GeoPoint>,
     refreshOrigin: () -> Unit,
     callNow: () -> Unit,
-    sendManualAlert: () -> Unit,
+    sendManualAlert: (repeatConfirmed: Boolean) -> Unit,
     authenticateAndStop: () -> Unit,
 ) {
     when {
         activeTrip != null -> ActiveTripScreen(activeTrip, callNow, sendManualAlert, authenticateAndStop)
-        settings == null || contacts.isEmpty() -> SetupScreen(suggestedCountry, planner.error, planner.savingSetup, saveSetup)
-        !hasPermissions -> PermissionScreen(requestPermissions)
+        settings == null || contacts.isEmpty() || planner.editingSafetySetup -> SetupScreen(
+            settings, contacts.firstOrNull(), suggestedCountry, planner.setupError, planner.savingSetup,
+            if (planner.editingSafetySetup) cancelSafetySetupEdit else null, saveSetup,
+        )
+        !hasPermissions -> PermissionScreen(requestPermissions, openAppSettings, editSafetySetup)
         else -> PlannerScreen(
             planner = planner,
             searchPlaces = searchPlaces,
@@ -106,29 +112,55 @@ fun RouteGuardApp(
             beginTrip = beginTrip,
             routePoints = routePoints,
             refreshOrigin = refreshOrigin,
+            editSafetySetup = editSafetySetup,
+            hasDeviceScreenLock = hasDeviceScreenLock,
+            openSecuritySettings = openSecuritySettings,
         )
     }
 }
 
 @Composable
+private fun DriveRecorderButton(enabled: Boolean = true) {
+    val context = LocalContext.current
+    OutlinedButton(
+        onClick = { context.startActivity(Intent(context, FieldTestActivity::class.java)) },
+        enabled = enabled,
+        modifier = Modifier.fillMaxWidth(),
+    ) { Text("Record a drive · No alerts") }
+}
+
+@Composable
 private fun SetupScreen(
+    settings: SettingsEntity?,
+    contact: TrustedContactEntity?,
     suggestedCountry: String,
     error: String?,
     saving: Boolean,
+    cancelEditing: (() -> Unit)?,
     saveSetup: (String, String, String, String) -> Unit,
 ) {
-    var passengerName by remember { mutableStateOf("") }
-    var contactName by remember { mutableStateOf("") }
-    var contactPhone by remember { mutableStateOf("") }
-    var country by remember { mutableStateOf(suggestedCountry) }
+    var passengerName by rememberSaveable { mutableStateOf(settings?.passengerName.orEmpty()) }
+    var contactName by rememberSaveable { mutableStateOf(contact?.displayName.orEmpty()) }
+    var contactPhone by rememberSaveable { mutableStateOf(contact?.phoneNumberE164.orEmpty()) }
+    var country by rememberSaveable { mutableStateOf(settings?.countryCode ?: suggestedCountry) }
+    if (cancelEditing != null) BackHandler(enabled = !saving, onBack = cancelEditing)
     Scaffold { padding ->
         Column(
             Modifier.fillMaxSize().padding(padding).padding(24.dp).verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            Icon(Icons.Default.Security, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(48.dp))
-            Text("Set up RouteGuard", style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold)
-            Text("Starting a trip shares its route and destination with the service. Ordinary location readings stay on this phone. Contacts receive incident information when an alert is sent.")
+            Icon(painterResource(R.drawable.ic_home_mark), contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(48.dp))
+            Text(
+                if (cancelEditing == null) "Set up Home Safe" else "Safety settings",
+                style = MaterialTheme.typography.headlineLarge,
+                fontWeight = FontWeight.Bold,
+            )
+            DriveRecorderButton(!saving)
+            if (cancelEditing == null) {
+                Text("Starting a trip shares its route and destination with the service. Location updates are shared during a safety alarm or after you send an SOS.")
+            }
+            Text("During protection, Home Safe also checks motion and satellite signals for missed departures. These signals stay in memory unless you enable shadow recording.",
+                style = MaterialTheme.typography.bodyMedium)
             OutlinedTextField(passengerName, { passengerName = it }, label = { Text("Passenger name") }, modifier = Modifier.fillMaxWidth())
             Text("Emergency country", fontWeight = FontWeight.SemiBold)
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -143,25 +175,37 @@ private fun SetupScreen(
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
                 modifier = Modifier.fillMaxWidth(),
             )
-            Text("Ending a protected trip requires biometrics or your device PIN. RouteGuard does not store that credential.")
+            ProtectedRecordingSettings()
+            Text("Automatic contact messages require stronger GPS evidence during this trial. Use Alert contacts for immediate help.")
+            Text("Ending a protected trip requires biometrics or your device screen lock.")
             error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             Button(
                 onClick = { saveSetup(passengerName, country, contactName, contactPhone) },
                 enabled = !saving,
                 modifier = Modifier.fillMaxWidth().height(56.dp),
             ) { Text("Save safety setup") }
+            if (cancelEditing != null) {
+                OutlinedButton(cancelEditing, enabled = !saving, modifier = Modifier.fillMaxWidth()) { Text("Cancel") }
+            }
         }
     }
 }
 
 @Composable
-private fun PermissionScreen(requestPermissions: () -> Unit) {
-    Box(Modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
+private fun PermissionScreen(
+    requestPermissions: () -> Unit,
+    openAppSettings: () -> Unit,
+    editSafetySetup: () -> Unit,
+) {
+    Box(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(32.dp), contentAlignment = Alignment.Center) {
         Card {
             Column(Modifier.padding(24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
                 Text("Protection needs access", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
                 Text("Precise location monitors the route. Camera access starts only after confirmed deviation. Notifications keep monitoring visible while the screen is locked.")
+                DriveRecorderButton()
                 Button(requestPermissions, modifier = Modifier.fillMaxWidth()) { Text("Grant required permissions") }
+                OutlinedButton(openAppSettings, modifier = Modifier.fillMaxWidth()) { Text("Open app settings") }
+                OutlinedButton(editSafetySetup, modifier = Modifier.fillMaxWidth()) { Text("Safety settings") }
             }
         }
     }
@@ -178,22 +222,34 @@ private fun PlannerScreen(
     beginTrip: () -> Unit,
     routePoints: (RouteDto) -> List<GeoPoint>,
     refreshOrigin: () -> Unit,
+    editSafetySetup: () -> Unit,
+    hasDeviceScreenLock: Boolean,
+    openSecuritySettings: () -> Unit,
 ) {
     var query by remember { mutableStateOf("") }
     val origin = planner.origin
+    val streets = rememberStreetMapState()
     val cameraState = rememberCameraPositionState {
         position = CameraPosition.fromLatLngZoom(
             origin?.let { LatLng(it.latitude, it.longitude) } ?: LatLng(28.6139, 77.2090),
             13f,
         )
     }
-    LaunchedEffect(origin) {
-        origin?.let { cameraState.animate(CameraUpdateFactory.newLatLngZoom(LatLng(it.latitude, it.longitude), 14f)) }
+    LaunchedEffect(origin, streets.ready) {
+        if (streets.ready) origin?.let { cameraState.animate(CameraUpdateFactory.newLatLngZoom(LatLng(it.latitude, it.longitude), 14f)) }
     }
     Scaffold { padding ->
         Column(Modifier.fillMaxSize().padding(padding)) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Choose the exact route", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("Choose the exact route", modifier = Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                    TextButton(editSafetySetup, enabled = !planner.startingTrip) { Text("Safety settings") }
+                }
+                if (planner.destination == null) DriveRecorderButton(!planner.startingTrip)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
                         value = query,
@@ -215,35 +271,52 @@ private fun PlannerScreen(
                 planner.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             }
             Box(Modifier.weight(1f).fillMaxWidth()) {
-                GoogleMap(
-                    modifier = Modifier.fillMaxSize(),
-                    cameraPositionState = cameraState,
-                    properties = MapProperties(isMyLocationEnabled = origin != null),
-                    uiSettings = MapUiSettings(myLocationButtonEnabled = false, compassEnabled = true),
-                    onMapLongClick = { addWaypoint(CoordinateDto(it.latitude, it.longitude)) },
-                ) {
-                    planner.destination?.let {
-                        Marker(
-                            state = rememberUpdatedMarkerState(LatLng(it.location.latitude, it.location.longitude)),
-                            title = it.displayName.text,
-                        )
+                if (streets.showMap) {
+                    GoogleMap(
+                        modifier = Modifier.fillMaxSize(),
+                        cameraPositionState = cameraState,
+                        onMapLoaded = streets::loaded,
+                        properties = MapProperties(isMyLocationEnabled = origin != null, mapStyleOptions = rememberTripMapStyle()),
+                        uiSettings = MapUiSettings(myLocationButtonEnabled = false, compassEnabled = true),
+                        onMapLongClick = { if (streets.ready) addWaypoint(CoordinateDto(it.latitude, it.longitude)) },
+                    ) {
+                        planner.destination?.let {
+                            Marker(
+                                state = rememberUpdatedMarkerState(LatLng(it.location.latitude, it.location.longitude)),
+                                title = it.displayName.text,
+                            )
+                        }
+                        planner.waypoints.forEachIndexed { index, point ->
+                            Marker(
+                                state = rememberUpdatedMarkerState(LatLng(point.latitude, point.longitude)),
+                                title = "Must-pass waypoint ${index + 1}",
+                            )
+                        }
+                        planner.routes.forEachIndexed { index, route ->
+                            Polyline(
+                                points = remember(route, routePoints) {
+                                    routePoints(route).map { LatLng(it.latitude, it.longitude) }
+                                },
+                                color = if (index == planner.selectedRouteIndex) RouteBlue else Color(0xFF8D9BB5),
+                                width = if (index == planner.selectedRouteIndex) 16f else 9f,
+                                zIndex = if (index == planner.selectedRouteIndex) 2f else 1f,
+                                clickable = true,
+                                onClick = { selectRoute(index) },
+                            )
+                        }
                     }
-                    planner.waypoints.forEachIndexed { index, point ->
-                        Marker(
-                            state = rememberUpdatedMarkerState(LatLng(point.latitude, point.longitude)),
-                            title = "Must-pass waypoint ${index + 1}",
-                        )
+                }
+                if (!streets.ready) {
+                    val selected = planner.routes.getOrNull(planner.selectedRouteIndex)
+                    val points = remember(selected, routePoints) { selected?.let(routePoints).orEmpty() }
+                    if (points.size > 1) {
+                        SavedRoute(points, TripMapTrace(position = origin?.let { GeoPoint(it.latitude, it.longitude) }), RouteBlue)
+                    } else {
+                        Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface), contentAlignment = Alignment.Center) {
+                            Text(if (streets.loading) "Loading street map…" else "Street map unavailable")
+                        }
                     }
-                    planner.routes.forEachIndexed { index, route ->
-                        Polyline(
-                            points = routePoints(route).map { LatLng(it.latitude, it.longitude) },
-                            color = if (index == planner.selectedRouteIndex) MaterialTheme.colorScheme.primary else Color(0xFF8A9590),
-                            width = if (index == planner.selectedRouteIndex) 16f else 9f,
-                            zIndex = if (index == planner.selectedRouteIndex) 2f else 1f,
-                            clickable = true,
-                            onClick = { selectRoute(index) },
-                        )
-                    }
+                    if (streets.canRetry || points.size > 1) MapStatusBadge(streets, Modifier.align(Alignment.TopStart))
                 }
                 Button(
                     onClick = refreshOrigin,
@@ -255,7 +328,8 @@ private fun PlannerScreen(
             Surface(shadowElevation = 8.dp) {
                 Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (planner.routes.isNotEmpty()) {
-                        Text("Tap a route or long-press the map to add must-pass waypoints.")
+                        Text(if (streets.ready) "Tap a route or long-press the map to add must-pass waypoints."
+                            else "Choose a route by distance to see its path.")
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             planner.routes.take(4).forEachIndexed { index, route ->
                                 FilterChip(
@@ -266,9 +340,13 @@ private fun PlannerScreen(
                             }
                         }
                     }
+                    if (!hasDeviceScreenLock) {
+                        Text("Set a device screen lock so you can end a protected trip.")
+                        TextButton(openSecuritySettings) { Text("Open screen lock settings") }
+                    }
                     Button(
                         onClick = beginTrip,
-                        enabled = planner.routes.isNotEmpty() && !planner.busy,
+                        enabled = hasDeviceScreenLock && planner.routes.isNotEmpty() && !planner.busy,
                         modifier = Modifier.fillMaxWidth().height(56.dp),
                     ) {
                         Icon(Icons.Default.Security, contentDescription = null)
@@ -277,95 +355,6 @@ private fun PlannerScreen(
                     }
                 }
             }
-        }
-    }
-}
-
-@Composable
-private fun ActiveTripScreen(
-    trip: ActiveTripEntity,
-    callNow: () -> Unit,
-    sendManualAlert: () -> Unit,
-    authenticateAndStop: () -> Unit,
-) {
-    val trackingFailed = trip.state == "TrackingFailure"
-    val alarm = trip.state !in setOf("ArmedOnRoute", "SuspectedDeviation", "TrackingFailure")
-    val background = if (alarm) Color(0xFF3B0707) else MaterialTheme.colorScheme.background
-    Column(
-        Modifier.fillMaxSize().background(background).padding(24.dp),
-        verticalArrangement = Arrangement.spacedBy(18.dp),
-    ) {
-        Icon(Icons.Default.Security, contentDescription = null, tint = if (alarm) Color(0xFFFF7676) else MaterialTheme.colorScheme.primary, modifier = Modifier.size(52.dp))
-        Text(
-            when {
-                trackingFailed -> "Trip tracking unavailable"
-                alarm -> "Safety escalation active"
-                else -> "Protection active"
-            },
-            style = MaterialTheme.typography.headlineLarge,
-            fontWeight = FontWeight.Bold,
-        )
-        Text("Destination: ${trip.destinationLabel}", style = MaterialTheme.typography.titleMedium)
-        if (trackingFailed) Text("End this trip and start protection again after restoring precise location access.")
-        StatusCard("Current state", trip.state)
-        StatusCard(
-            "Vehicle speed",
-            trip.latestSpeedMetresPerSecond?.let { "${(it * 3.6).roundToInt()} km/h" } ?: "Waiting for reliable speed",
-        )
-        StatusCard("Emergency number", trip.emergencyNumber)
-        Spacer(Modifier.weight(1f))
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Button(callNow, modifier = Modifier.weight(1f), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFD22D2D))) {
-                Icon(Icons.Default.Call, contentDescription = null)
-                Text(" Call now")
-            }
-            Button(sendManualAlert, modifier = Modifier.weight(1f)) {
-                Icon(Icons.Default.Send, contentDescription = null)
-                Text(" Alert contacts")
-            }
-        }
-        HoldToConfirmButton(authenticateAndStop)
-    }
-}
-
-@Composable
-private fun StatusCard(label: String, value: String) {
-    Card(
-        Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f)),
-    ) {
-        Column(Modifier.padding(16.dp)) {
-            Text(label, style = MaterialTheme.typography.labelMedium)
-            Text(value, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
-        }
-    }
-}
-
-@Composable
-private fun HoldToConfirmButton(onHeld: () -> Unit) {
-    Surface(
-        color = MaterialTheme.colorScheme.surfaceVariant,
-        shape = RoundedCornerShape(16.dp),
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(58.dp)
-            .pointerInput(onHeld) {
-                detectTapGestures(
-                    onPress = {
-                        coroutineScope {
-                            val hold = launch {
-                                delay(3_000)
-                                onHeld()
-                            }
-                            tryAwaitRelease()
-                            hold.cancel()
-                        }
-                    },
-                )
-            },
-    ) {
-        Box(contentAlignment = Alignment.Center) {
-            Text("Hold 3 seconds to end · then authenticate", fontWeight = FontWeight.SemiBold)
         }
     }
 }

@@ -26,6 +26,31 @@ class SafetyStateMachineTest {
     }
 
     @Test
+    fun delayedConfirmationStartsTheCountdownWhenTheAlarmCanFirstSound() {
+        val machine = SafetyStateMachine(route)
+        machine.accept(fix(at = 0, longitude = 77.2100).copy(ageMillis = 8_000))
+        machine.accept(fix(at = 2_000, longitude = 77.2100).copy(ageMillis = 8_000))
+        machine.accept(fix(at = 5_000, longitude = 77.2100).copy(ageMillis = 8_000))
+
+        assertThat(machine.snapshot.alarmStartedAtMillis).isEqualTo(13_000)
+        assertThat(machine.tick(22_999, moving = true).state).isEqualTo(SafetyState.ConfirmedDeviationAlarm)
+        assertThat(machine.tick(23_000, moving = true).state).isEqualTo(SafetyState.FinalWarning)
+        assertThat(machine.tick(37_999, moving = true).state).isEqualTo(SafetyState.FinalStopVerification)
+        assertThat(machine.tick(38_000, moving = true).state).isEqualTo(SafetyState.EmergencyEscalation)
+    }
+
+    @Test
+    fun restoredFinalWarningUsesTheExistingDeadline() {
+        val machine = SafetyStateMachine(route)
+        val restored = machine.restoreIncident(SafetyState.FinalWarning, 5_000, 20_000, null)
+
+        assertThat(restored.state).isEqualTo(SafetyState.FinalWarning)
+        assertThat(restored.alarmStartedAtMillis).isEqualTo(5_000)
+        assertThat(machine.tick(25_000, moving = false).state).isEqualTo(SafetyState.FinalStopVerification)
+        assertThat(machine.tick(30_000, moving = false).effects).contains(SafetyEffect.SendEmergencyAlert)
+    }
+
+    @Test
     fun onRouteReadingResetsSuspectedDeviation() {
         val machine = SafetyStateMachine(route)
         machine.accept(fix(at = 0, longitude = 77.2100))
@@ -284,6 +309,26 @@ class SafetyStateMachineTest {
             .isSameInstanceAs(accepted)
         assertThat(machine.accept(fix(at = 3_000, longitude = Double.NaN)).latestFix)
             .isSameInstanceAs(accepted)
+    }
+
+    @Test
+    fun restoredVerificationCannotLoseItsProgressWhenTheClockMovesBack() {
+        val machine = SafetyStateMachine(route)
+        machine.restoreIncident(SafetyState.FinalStopVerification, 50_000, 50_000, null)
+        assertThat(machine.tick(54_999, false).state).isEqualTo(SafetyState.FinalStopVerification)
+        assertThat(machine.tick(55_000, false).effects).contains(SafetyEffect.SendEmergencyAlert)
+        assertThat(machine.tick(55_001, false).effects).isEmpty()
+    }
+
+    @Test
+    fun restoredStopIgnoresBufferedMotionAndUsesFreshDisplacementWithoutASavedAnchor() {
+        val machine = SafetyStateMachine(route)
+        machine.restoreIncident(SafetyState.StoppedAfterAlarm, 1_000, 40_000, null)
+        assertThat(machine.accept(fix(39_999, 77.21)).latestFix).isNull()
+        assertThat(machine.tick(40_000, false).effects).isEmpty()
+        assertThat(machine.accept(fix(41_000, 77.21, speedMps = null)).state).isEqualTo(SafetyState.StoppedAfterAlarm)
+        assertThat(machine.accept(fix(42_000, 77.2102, speedMps = null)).effects).contains(SafetyEffect.StartAlarm)
+        assertThat(machine.tick(42_000, false).effects).contains(SafetyEffect.SendEmergencyAlert)
     }
 
     private fun confirmedMachine(): SafetyStateMachine {

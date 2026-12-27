@@ -17,7 +17,7 @@ object NotificationChannels {
                 "Protected trip tracking",
                 NotificationManager.IMPORTANCE_LOW,
             ).apply {
-                description = "Persistent status while RouteGuard is monitoring a trip"
+                description = "Persistent status while Home Safe is monitoring a trip"
                 setShowBadge(false)
             },
         )

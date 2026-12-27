@@ -8,19 +8,13 @@ import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.location.Location
 import android.os.Build
-import android.os.IBinder
 import android.os.SystemClock
+import android.provider.Settings
 import android.util.Log
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleService
 import androidx.lifecycle.lifecycleScope
-import androidx.work.Constraints
-import androidx.work.Data
-import androidx.work.ExistingWorkPolicy
-import androidx.work.NetworkType
-import androidx.work.OneTimeWorkRequestBuilder
-import androidx.work.WorkManager
 import com.google.android.gms.location.FusedLocationProviderClient
 import com.google.android.gms.location.LocationCallback
 import com.google.android.gms.location.LocationRequest
@@ -29,9 +23,11 @@ import com.google.android.gms.location.LocationServices
 import com.google.android.gms.location.Priority
 import com.routeguard.app.RouteGuardApplication
 import com.routeguard.app.alerts.SafetyAlertController
+import com.routeguard.app.core.AutomaticContactPolicy
 import com.routeguard.app.core.GeoPoint
 import com.routeguard.app.core.GpsHealthEvent
 import com.routeguard.app.core.GpsHealthMonitor
+import com.routeguard.app.core.IndependentGps
 import com.routeguard.app.core.LocationFix
 import com.routeguard.app.core.MotionEvent
 import com.routeguard.app.core.RouteGeometry
@@ -39,11 +35,16 @@ import com.routeguard.app.core.SafetyEffect
 import com.routeguard.app.core.SafetySnapshot
 import com.routeguard.app.core.SafetyState
 import com.routeguard.app.core.SafetyStateMachine
+import com.routeguard.app.core.TravelEvidence
 import com.routeguard.app.core.VehicleMotionDetector
 import com.routeguard.app.data.ActiveTripEntity
 import com.routeguard.app.data.SafetyEventEntity
 import com.routeguard.app.evidence.IncidentEvidenceController
+import com.routeguard.app.field.TripRecording
+import com.routeguard.app.field.LiveFusion
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -57,18 +58,32 @@ class TripTrackingService : LifecycleService() {
     private lateinit var alertController: SafetyAlertController
     private lateinit var evidenceController: IncidentEvidenceController
     private val startupMutex = Mutex()
+    private val statePersistenceMutex = Mutex()
+    private val bootCount by lazy { Settings.Global.getInt(contentResolver, Settings.Global.BOOT_COUNT, -1) }
     private var activeTrip: ActiveTripEntity? = null
+    private var contacts = AutomaticContactPolicy()
+    private val requestedStages = mutableSetOf<String>()
     private var stateMachine: SafetyStateMachine? = null
-    private var motionDetector = VehicleMotionDetector()
-    private var gpsHealthMonitor = GpsHealthMonitor()
+    private var independentGps: IndependentGps? = null
+    private var fusion: LiveFusion? = null
+    private var reviewUntil = 0L
+    private var fusionCandidate: LocationFix? = null
+    private val motionDetector = VehicleMotionDetector()
+    private val gpsHealthMonitor = GpsHealthMonitor()
     private var latestFix: LocationFix? = null
     private var tickerJob: Job? = null
     private var alarmRepeaterJob: Job? = null
     private var fastLocationMode = false
+    private var locationRequestGeneration = 0
+    private var nextLocationRetryAtMillis: Long? = null
+    private var alarmStartedAtEpochMillis: Long? = null
+    private var manualSosActive = false
     private var lastPublishedState: SafetyState? = null
     private var lastPublishedFix: LocationFix? = null
     private var lastPublishedGpsLoss: Boolean? = null
-    private var lastHeartbeatAtMillis = 0L
+    private var lastPublishedContactEvidence = false
+    private var lastHeartbeatAtMillis: Long? = null
+    private var nextCameraRetryAtMillis = 0L
 
     private val locationCallback = object : LocationCallback() {
         override fun onLocationResult(result: LocationResult) {
@@ -84,7 +99,10 @@ class TripTrackingService : LifecycleService() {
             context = this,
             dao = container.database.dao(),
             onCameraForegroundRequired = ::promoteToCameraForeground,
-            onFailure = { recordTrackingFailure("Camera evidence could not start or continue", it) },
+            onFailure = {
+                nextCameraRetryAtMillis = SystemClock.elapsedRealtime() + RetryDelayMillis
+                recordTrackingFailure("Camera evidence could not start or continue", it)
+            },
         )
     }
 
@@ -92,15 +110,22 @@ class TripTrackingService : LifecycleService() {
         super.onStartCommand(intent, flags, startId)
         when (intent?.action) {
             ActionCallNow -> startOrRestoreTrip { SafetyAlertController.openDialer(this, it.emergencyNumber) }
-            ActionSendAlertNow -> startOrRestoreTrip(::sendManualAlert)
+            ActionSendAlertNow -> {
+                val tripId = intent.getStringExtra(ExtraSosTripId)
+                val requestId = intent.getStringExtra(ExtraSosRequestId) ?: UUID.randomUUID().toString()
+                val repeatConfirmed = intent.getBooleanExtra(ExtraSosRepeatConfirmed, false)
+                startOrRestoreTrip { trip ->
+                    if (tripId == null || trip.id == tripId) sendManualAlert(trip, requestId, repeatConfirmed)
+                }
+            }
             else -> startOrRestoreTrip()
         }
         return Service.START_STICKY
     }
 
-    override fun onBind(intent: Intent): IBinder? = super.onBind(intent)
-
     override fun onDestroy() {
+        stopFusion()
+        TripRecording.finish()
         tickerJob?.cancel()
         alarmRepeaterJob?.cancel()
         locationClient.removeLocationUpdates(locationCallback)
@@ -109,7 +134,7 @@ class TripTrackingService : LifecycleService() {
         super.onDestroy()
     }
 
-    private fun startOrRestoreTrip(onTripLoaded: ((ActiveTripEntity) -> Unit)? = null) {
+    private fun startOrRestoreTrip(onTripLoaded: (suspend (ActiveTripEntity) -> Unit)? = null) {
         lifecycleScope.launch {
             startupMutex.withLock {
                 val trip = activeTrip ?: container.database.dao().getActiveTrip()
@@ -117,25 +142,57 @@ class TripTrackingService : LifecycleService() {
                     stopSelf()
                     return@withLock
                 }
-                // The tracking-failure notification must work even when GPS cannot be restarted.
+                if (activeTrip == null) manualSosActive = trip.manualSosActive
+                // A manual SOS still works when the location service cannot start.
                 onTripLoaded?.invoke(trip)
                 if (activeTrip != null) return@withLock
+                val now = SystemClock.elapsedRealtime()
+                val savedIncident = SafetyState.entries.firstOrNull { it.name == trip.state && it.isIncident }
+                val wallNow = System.currentTimeMillis()
+                val fixAge = wallNow - (trip.latestFixAtEpochMillis ?: trip.startedAtEpochMillis)
+                gpsHealthMonitor.start(now - fixAge.coerceIn(0L, MaximumCurrentFixAgeMillis))
+                if (trip.gpsDegraded) gpsHealthMonitor.markLost()
+                val recoveredGps = if (fixAge < 0 || (trip.latestLatitude != null && trip.latestFixAtEpochMillis == null)) {
+                    gpsHealthMonitor.markLost()
+                } else gpsHealthMonitor.check(now)
                 try {
                     check(ContextCompat.checkSelfPermission(this@TripTrackingService, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED) {
                         "Precise location permission is missing"
                     }
                     val route = RouteGeometry.decodePolyline(trip.encodedPolyline)
                     require(route.isNotEmpty()) { "The saved route is empty" }
-                    stateMachine = SafetyStateMachine(route)
-                    startLocationForeground(trip)
+                    val machine = SafetyStateMachine(route)
+                    stateMachine = machine
+                    if (savedIncident == null) independentGps = IndependentGps(route)
+                    contacts = AutomaticContactPolicy(trip.automaticContactEvidence)
+                    if (savedIncident != null) {
+                        val alarmAt = trip.alarmStartedAtElapsedMillis?.takeIf {
+                            bootCount >= 0 && trip.alarmBootCount == bootCount && it <= now
+                        } ?: trip.alarmStartedAtEpochMillis?.let { now - (wallNow - it).coerceAtLeast(0) }
+                        val lastPoint = trip.latestLatitude?.let { latitude ->
+                            trip.latestLongitude?.let { longitude -> GeoPoint(latitude, longitude) }
+                        }
+                        lastPoint?.let(evidenceController::updateLocation)
+                        val restored = machine.restoreIncident(savedIncident, alarmAt, now, lastPoint)
+                        alarmStartedAtEpochMillis = restored.alarmStartedAtMillis?.let { wallNow - (now - it) }
+                    }
+                    startLocationForeground(trip, machine.snapshot)
                 } catch (error: RuntimeException) {
                     reportStartupFailure(trip, error)
                     return@withLock
                 }
                 activeTrip = trip
+                TripRecording.start(this@TripTrackingService, SystemClock.elapsedRealtimeNanos(), plan = trip.encodedPolyline)
                 getSystemService(NotificationManager::class.java).cancel(TrackingFailureNotificationId)
-                gpsHealthMonitor.start(SystemClock.elapsedRealtime())
-                requestLocationUpdates()
+                val machine = checkNotNull(stateMachine)
+                if (savedIncident == null) {
+                    fusion = LiveFusion(applicationContext, lifecycleScope, trip.encodedPolyline, ::onFusionConfirmed)
+                }
+                handleGpsHealthEvent(recoveredGps)
+                restoreQueuedAlertChecks(trip)
+                if (savedIncident != null) restoreIncidentEffects(trip, savedIncident, now)
+                else applySnapshot(machine.snapshot)
+                if (locationRequestGeneration == 0) requestLocationUpdates(shouldUseFastLocation(machine.snapshot))
                 startTicker()
             }
         }
@@ -144,51 +201,45 @@ class TripTrackingService : LifecycleService() {
     private suspend fun reportStartupFailure(trip: ActiveTripEntity, error: RuntimeException) {
         Log.w(Tag, "Trip tracking could not start", error)
         try {
-            container.database.dao().updateTripState(
-                trip.id, "TrackingFailure", trip.latestLatitude, trip.latestLongitude, trip.latestSpeedMetresPerSecond,
+            val dao = container.database.dao()
+            dao.markTrackingUnavailable(trip.id)
+            val notification = alertController.notification(
+                "Trip tracking unavailable", false, trip.emergencyNumber, trip.id, manualSosActive,
             )
-            val notification = alertController.notification("Trip tracking unavailable", false, trip.emergencyNumber)
             getSystemService(NotificationManager::class.java).notify(TrackingFailureNotificationId, notification)
         } finally {
             stopSelf()
         }
     }
 
-    private fun startLocationForeground(trip: ActiveTripEntity) {
-        val notification = alertController.notification(
-            state = "Monitoring route to ${trip.destinationLabel}",
-            alarm = false,
-            emergencyNumber = trip.emergencyNumber,
-        )
+    private fun startLocationForeground(trip: ActiveTripEntity, snapshot: SafetySnapshot) {
         ServiceCompat.startForeground(
             this,
             NotificationId,
-            notification,
+            trackingNotification(trip, snapshot.state),
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION else 0,
         )
     }
 
     private fun promoteToCameraForeground() {
         val trip = activeTrip ?: return
-        val notification = alertController.notification(
-            state = "Deviation confirmed. Camera evidence is active.",
-            alarm = true,
-            emergencyNumber = trip.emergencyNumber,
-        )
+        val state = stateMachine?.snapshot?.state ?: return
         val types = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION or ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
         } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
         } else 0
-        ServiceCompat.startForeground(this, NotificationId, notification, types)
+        ServiceCompat.startForeground(this, NotificationId, trackingNotification(trip, state), types)
     }
 
-    private fun requestLocationUpdates(fast: Boolean = false) {
+    private fun requestLocationUpdates(fast: Boolean) {
+        nextLocationRetryAtMillis = null
+        fastLocationMode = fast
+        val generation = ++locationRequestGeneration
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
             handleLocationFailure(SecurityException("Precise location permission is missing"))
             return
         }
-        fastLocationMode = fast
         val request = LocationRequest.Builder(
             Priority.PRIORITY_HIGH_ACCURACY,
             if (fast) 1_000L else 3_500L,
@@ -196,40 +247,68 @@ class TripTrackingService : LifecycleService() {
             .setMinUpdateIntervalMillis(if (fast) 750L else 2_000L)
             .setWaitForAccurateLocation(false)
             .build()
-        locationClient.removeLocationUpdates(locationCallback)
         try {
+            locationClient.removeLocationUpdates(locationCallback)
             locationClient.requestLocationUpdates(request, locationCallback, mainLooper)
-                .addOnFailureListener(::handleLocationFailure)
-        } catch (error: SecurityException) {
+                .addOnFailureListener { if (generation == locationRequestGeneration) handleLocationFailure(it) }
+        } catch (error: RuntimeException) {
             handleLocationFailure(error)
         }
     }
 
     private fun handleLocationFailure(error: Exception) {
         val trip = activeTrip ?: return
-        activeTrip = null
-        tickerJob?.cancel()
-        lifecycleScope.launch { reportStartupFailure(trip, IllegalStateException("Location updates unavailable", error)) }
+        Log.w(Tag, "Location subscription unavailable", error)
+        nextLocationRetryAtMillis = SystemClock.elapsedRealtime() + RetryDelayMillis
+        handleGpsHealthEvent(gpsHealthMonitor.markLost())
+        stateMachine?.snapshot?.let { updateNotification(trip, it.state) }
+    }
+
+    private fun stopFusion() {
+        fusionCandidate = null
+        fusion?.close()
+        fusion = null
+    }
+
+    // Main-thread handoff. A rejected or newer callback, a GPS outage, teardown or an existing
+    // incident invalidates pending results. Apply the same effects and escalation timeline once.
+    private fun onFusionConfirmed(fix: LocationFix) {
+        if (fusion == null || fusionCandidate !== fix || gpsHealthMonitor.signalLost || activeTrip == null) return
+        val now = SystemClock.elapsedRealtime()
+        val confirmed = stateMachine?.confirmFusion(fix, now) ?: return
+        applySnapshot(confirmed)
+        TripRecording.tick(confirmed, now, contacts)
     }
 
     private fun onLocation(location: Location) {
+        fusionCandidate = null
         if (!location.hasAccuracy()) return
-        val measuredAtMillis = location.elapsedRealtimeNanos / 1_000_000L
-        val ageMillis = (SystemClock.elapsedRealtime() - measuredAtMillis).coerceAtLeast(0)
+        val measuredAtNanos = location.elapsedRealtimeNanos
+        val nowNanos = SystemClock.elapsedRealtimeNanos()
+        if (measuredAtNanos <= 0 || measuredAtNanos > nowNanos) return
+        val measuredAtMillis = measuredAtNanos / 1_000_000L
+        val ageMillis = (nowNanos - measuredAtNanos) / 1_000_000L
         val fix = LocationFix(
             point = GeoPoint(location.latitude, location.longitude),
             elapsedRealtimeMillis = measuredAtMillis,
             accuracyMetres = location.accuracy.toDouble(),
             speedMetresPerSecond = if (location.hasSpeed()) location.speed.toDouble() else null,
             ageMillis = ageMillis,
+            recordedAtEpochMillis = System.currentTimeMillis() - ageMillis,
         )
-        val snapshot = stateMachine?.accept(fix) ?: return
+        val machine = stateMachine ?: return
+        val primary = machine.accept(fix)
+        val snapshot = if (gpsHealthMonitor.signalLost || primary.state.isIncident) primary
+            else independentGps?.observe(machine, fix, nowNanos / 1_000_000L) ?: primary
         if (snapshot.latestFix !== fix) {
+            TripRecording.protectedFix(location, nowNanos, snapshot, false, contacts)
             applySnapshot(snapshot)
             return
         }
+        contacts.observe(snapshot)
+        TripRecording.protectedFix(location, nowNanos, snapshot, true, contacts)
         latestFix = fix
-        evidenceController.updateLocation(fix)
+        evidenceController.updateLocation(fix.point)
         val gpsEvent = gpsHealthMonitor.onAcceptedFix(fix.elapsedRealtimeMillis)
         when (motionDetector.accept(fix.elapsedRealtimeMillis, fix.speedMetresPerSecond)) {
             MotionEvent.Stopped -> if (snapshot.state == SafetyState.ArmedOnRoute) alertController.announceStopped()
@@ -239,9 +318,12 @@ class TripTrackingService : LifecycleService() {
         }
         applySnapshot(snapshot)
         handleGpsHealthEvent(gpsEvent)
-        val state = snapshot.state
-        if (state !in setOf(SafetyState.ArmedOnRoute, SafetyState.SuspectedDeviation) &&
-            fix.elapsedRealtimeMillis - lastHeartbeatAtMillis >= 5_000L
+        if (!gpsHealthMonitor.signalLost) {
+            if (!snapshot.state.isIncident) fusionCandidate = fix
+            fusion?.accept(location, nowNanos, snapshot)
+        }
+        if ((snapshot.state.isIncident || manualSosActive) &&
+            (lastHeartbeatAtMillis?.let { fix.elapsedRealtimeMillis - it >= 5_000L } ?: true)
         ) {
             lastHeartbeatAtMillis = fix.elapsedRealtimeMillis
             recordEvent("LocationHeartbeat", fix)
@@ -257,38 +339,76 @@ class TripTrackingService : LifecycleService() {
                 val gpsEvent = gpsHealthMonitor.check(now)
                 val moving = !gpsHealthMonitor.signalLost &&
                     (latestFix?.speedMetresPerSecond ?: 0.0) >= 5.0 / 3.6
-                stateMachine?.tick(now, moving)?.let(::applySnapshot)
+                stateMachine?.tick(now, moving)?.let {
+                    applySnapshot(it)
+                    TripRecording.tick(it, now, contacts)
+                }
                 handleGpsHealthEvent(gpsEvent)
+                val snapshot = stateMachine?.snapshot ?: continue
+                if (nextLocationRetryAtMillis?.let { now >= it } == true) {
+                    requestLocationUpdates(shouldUseFastLocation(snapshot))
+                }
+                if (snapshot.state.isIncident && now >= nextCameraRetryAtMillis) {
+                    activeTrip?.let(::startEvidenceCapture)
+                }
             }
         }
     }
 
     private fun handleGpsHealthEvent(event: GpsHealthEvent) {
+        val trip = activeTrip ?: return
         when (event) {
             GpsHealthEvent.None -> Unit
             GpsHealthEvent.SignalLost -> {
-                alertController.announceGpsSignalLost()
-                recordTrackingFailure("No reliable GPS fix for 10 seconds")
+                fusionCandidate = null
+                independentGps?.reset()
+                alertController.announceGpsSignalLost(stateMachine?.snapshot?.state?.isIncident == true)
+                recordTrackingFailure("Reliable GPS is unavailable")
             }
             GpsHealthEvent.SignalRestored -> alertController.announceGpsSignalRestored()
+        }
+        if (event != GpsHealthEvent.None) {
+            lifecycleScope.launch(start = CoroutineStart.UNDISPATCHED) {
+                statePersistenceMutex.withLock {
+                    container.database.dao().setGpsDegraded(trip.id, event == GpsHealthEvent.SignalLost)
+                }
+            }
         }
     }
 
     private fun applySnapshot(snapshot: SafetySnapshot) {
+        if (snapshot.state.isIncident) {
+            independentGps = null
+            fusionCandidate = null
+            if (SafetyEffect.StartAlarm in snapshot.effects && snapshot.travelEvidence == TravelEvidence.Parallel) {
+                // The incident is already live. Only the silent observer can use subsequent samples.
+                reviewUntil = (snapshot.alarmStartedAtMillis ?: 0L) + 121_000L
+            }
+            if (SystemClock.elapsedRealtime() >= reviewUntil) stopFusion()
+        }
         val trip = activeTrip ?: return
         val fix = snapshot.latestFix ?: latestFix
         val stateChanged = lastPublishedState != snapshot.state
         if (stateChanged || lastPublishedFix !== fix) {
             lastPublishedFix = fix
-            // A restored trip may already have a trusted location while its first new fix is pending.
-            lifecycleScope.launch {
-                container.database.dao().updateTripState(
-                    trip.id,
-                    snapshot.state.name,
-                    fix?.point?.latitude ?: trip.latestLatitude,
-                    fix?.point?.longitude ?: trip.latestLongitude,
-                    if (fix == null) trip.latestSpeedMetresPerSecond else fix.speedMetresPerSecond,
-                )
+            val alarmAt = snapshot.alarmStartedAtMillis
+            val alarmEpoch = alarmStartedAtEpochMillis ?: alarmAt?.let {
+                (System.currentTimeMillis() - (SystemClock.elapsedRealtime() - it)).also { epoch ->
+                    alarmStartedAtEpochMillis = epoch
+                }
+            }
+            lifecycleScope.launch(start = CoroutineStart.UNDISPATCHED) {
+                statePersistenceMutex.withLock {
+                    container.database.dao().updateTripState(
+                        trip.id,
+                        snapshot.state.name,
+                        fix?.point?.latitude ?: trip.latestLatitude,
+                        fix?.point?.longitude ?: trip.latestLongitude,
+                        if (fix == null) trip.latestSpeedMetresPerSecond else fix.speedMetresPerSecond,
+                        fix?.recordedAtEpochMillis ?: trip.latestFixAtEpochMillis,
+                        alarmAt, alarmEpoch, bootCount.takeIf { it >= 0 && alarmAt != null }, contacts.eligible,
+                    )
+                }
             }
         }
         snapshot.effects.forEach { effect ->
@@ -297,38 +417,82 @@ class TripTrackingService : LifecycleService() {
                 SafetyEffect.StartEvidenceCapture -> startEvidenceCapture(trip)
                 SafetyEffect.SpeakStopRequest -> alertController.speak("Please stop the car. Stop the car.")
                 SafetyEffect.StrongVibration -> Unit
-                SafetyEffect.SendEarlyWarning -> sendAutomaticAlert("early_warning")
-                SafetyEffect.SpeakFinalWarning -> alertController.speak(
-                    "Please stop the car within 10 seconds or I will call emergency services and inform my emergency contacts.",
-                )
+                SafetyEffect.SendEarlyWarning -> Unit // Dispatch is independently gated below.
+                SafetyEffect.SpeakFinalWarning -> speakFinalWarning()
                 SafetyEffect.AnnounceVehicleStopped -> {
                     alertController.stopAlarm()
                     alertController.announceStopped()
                 }
                 SafetyEffect.SendEmergencyAlert -> {
                     evidenceController.setEmergencyMode(true)
-                    sendAutomaticAlert("emergency")
                 }
                 SafetyEffect.AnnounceCallingEmergency -> alertController.speak("Opening the emergency dialer. Confirm the call on your phone.")
                 SafetyEffect.OpenEmergencyDialer -> SafetyAlertController.openDialer(this, trip.emergencyNumber)
             }
         }
-        if (snapshot.state == SafetyState.SuspectedDeviation && !fastLocationMode) requestLocationUpdates(fast = true)
-        if (snapshot.state == SafetyState.ArmedOnRoute && fastLocationMode) requestLocationUpdates(fast = false)
-        if (stateChanged || lastPublishedGpsLoss != gpsHealthMonitor.signalLost) {
+        contacts.stage(snapshot.state)?.let { stage ->
+            if (requestedStages.add(stage)) sendAutomaticAlert(stage)
+        }
+        val fast = shouldUseFastLocation(snapshot)
+        if (nextLocationRetryAtMillis == null && fast != fastLocationMode) requestLocationUpdates(fast)
+        if (stateChanged || lastPublishedGpsLoss != gpsHealthMonitor.signalLost ||
+            lastPublishedContactEvidence != contacts.eligible
+        ) {
+            lastPublishedContactEvidence = contacts.eligible
             lastPublishedState = snapshot.state
             lastPublishedGpsLoss = gpsHealthMonitor.signalLost
-            updateNotification(snapshot)
+            updateNotification(trip, snapshot.state)
         }
         if (snapshot.effects.isNotEmpty()) {
             snapshot.latestFix?.let { recordEvent(snapshot.state.name, it) }
         }
     }
 
+    private fun shouldUseFastLocation(snapshot: SafetySnapshot): Boolean =
+        manualSosActive || snapshot.state != SafetyState.ArmedOnRoute || fusion?.wantsFastFixes() == true ||
+            independentGps?.suspecting == true
+
+    private fun restoreIncidentEffects(trip: ActiveTripEntity, savedState: SafetyState, now: Long) {
+        val machine = checkNotNull(stateMachine)
+        val snapshot = machine.tick(now, moving = false)
+        evidenceController.setEmergencyMode(snapshot.state == SafetyState.EmergencyEscalation)
+        startEvidenceCapture(trip)
+        if (snapshot.state != SafetyState.StoppedAfterAlarm) startAlarmRepeater()
+        when (savedState) {
+            SafetyState.ConfirmedDeviationAlarm -> {
+                if (snapshot.state == savedState) alertController.speak("Please stop the car. Stop the car.")
+            }
+            SafetyState.FinalWarning, SafetyState.FinalStopVerification, SafetyState.EmergencyEscalation -> {
+                if (snapshot.state == SafetyState.FinalWarning) {
+                    speakFinalWarning()
+                }
+            }
+            else -> Unit
+        }
+        applySnapshot(snapshot)
+    }
+
+    private fun restoreQueuedAlertChecks(trip: ActiveTripEntity) {
+        restoreQueuedAlertCheck(trip, "emergency", manual = true)
+        restoreQueuedAlertCheck(trip, "early_warning", manual = false)
+        restoreQueuedAlertCheck(trip, "emergency", manual = false)
+    }
+
+    private fun restoreQueuedAlertCheck(trip: ActiveTripEntity, stage: String, manual: Boolean) {
+        if (trip.queuedAlerts and AlertDeliveryWorker.alertFlag(stage, manual) != 0) {
+            AlertDeliveryWorker.enqueueStatusCheck(this, trip.id, stage, manual)
+        }
+    }
+
+    private fun speakFinalWarning() = alertController.speak(
+        "Please stop the car now. The emergency dialer will open if the vehicle keeps moving.",
+    )
+
     private fun startEvidenceCapture(trip: ActiveTripEntity) {
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
             evidenceController.start(trip.id)
         } else {
+            nextCameraRetryAtMillis = SystemClock.elapsedRealtime() + RetryDelayMillis
             recordTrackingFailure("Camera permission is missing; evidence capture could not start")
         }
     }
@@ -351,16 +515,38 @@ class TripTrackingService : LifecycleService() {
 
     private fun sendAutomaticAlert(stage: String) {
         val trip = activeTrip ?: return
-        val fix = latestFix ?: return
-        AlertDeliveryWorker.enqueue(this, trip.id, stage, fix.point.latitude, fix.point.longitude)
+        val fix = latestFix
+        lifecycleScope.launch {
+            val savedTrip = statePersistenceMutex.withLock { container.database.dao().getTrip(trip.id) } ?: return@launch
+            if (savedTrip.endedAtEpochMillis != null || contacts.stage(stateMachine?.snapshot?.state ?: return@launch) != stage) {
+                requestedStages.remove(stage)
+                return@launch
+            }
+            val flag = AlertDeliveryWorker.alertFlag(stage, manual = false)
+            if ((savedTrip.submittedAlerts or savedTrip.unconfirmedAlerts) and flag != 0) return@launch
+            AlertDeliveryWorker.enqueue(
+                this@TripTrackingService, trip.id, stage, fix?.point?.latitude ?: savedTrip.latestLatitude,
+                fix?.point?.longitude ?: savedTrip.latestLongitude,
+                locationAtMillis = fix?.recordedAtEpochMillis ?: savedTrip.latestFixAtEpochMillis,
+            )
+        }
     }
 
-    private fun sendManualAlert(trip: ActiveTripEntity) {
-        val point = latestFix?.point
-        AlertDeliveryWorker.enqueue(
-            this, trip.id, "emergency", point?.latitude ?: trip.latestLatitude,
-            point?.longitude ?: trip.latestLongitude, manual = true,
-        )
+    private suspend fun sendManualAlert(trip: ActiveTripEntity, requestId: String, repeatConfirmed: Boolean) {
+        val fix = latestFix
+        if (!AlertDeliveryWorker.enqueueManualSos(this, trip.id, requestId, repeatConfirmed, fix)) return
+        if (manualSosActive) return
+        manualSosActive = true
+        if (fix != null && lastHeartbeatAtMillis != fix.elapsedRealtimeMillis &&
+            SystemClock.elapsedRealtime() - fix.elapsedRealtimeMillis <= MaximumCurrentFixAgeMillis
+        ) {
+            lastHeartbeatAtMillis = fix.elapsedRealtimeMillis
+            recordEvent("LocationHeartbeat", fix)
+        }
+        stateMachine?.snapshot?.let {
+            applySnapshot(it.copy(effects = emptySet()))
+            if (activeTrip != null) updateNotification(trip, it.state)
+        }
     }
 
     private fun recordEvent(type: String, fix: LocationFix) {
@@ -369,7 +555,8 @@ class TripTrackingService : LifecycleService() {
             id = UUID.randomUUID().toString(),
             tripId = trip.id,
             type = type,
-            occurredAtEpochMillis = System.currentTimeMillis(),
+            occurredAtEpochMillis = fix.recordedAtEpochMillis
+                ?: (System.currentTimeMillis() - (SystemClock.elapsedRealtime() - fix.elapsedRealtimeMillis)),
             latitude = fix.point.latitude,
             longitude = fix.point.longitude,
             accuracyMetres = fix.accuracyMetres,
@@ -377,62 +564,63 @@ class TripTrackingService : LifecycleService() {
             uploaded = false,
         )
         lifecycleScope.launch {
-            val dao = container.database.dao()
-            dao.saveEvent(event)
-            val work = OneTimeWorkRequestBuilder<EventUploadWorker>()
-                .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
-                .setInputData(Data.Builder().putString(EventUploadWorker.EventIdKey, event.id).build())
-                .build()
-            WorkManager.getInstance(this@TripTrackingService).enqueueUniqueWork(
-                "event-${event.id}",
-                ExistingWorkPolicy.KEEP,
-                work,
-            )
+            container.database.dao().saveEvent(event)
+            try {
+                EventUploadWorker.enqueue(this@TripTrackingService, event.id)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                Log.w(Tag, "Event stored for upload on next startup", error)
+            }
         }
     }
 
     private fun recordTrackingFailure(message: String, error: Exception? = null) {
         Log.w(Tag, message, error)
-        if (stateMachine?.snapshot?.state in IncidentStates) {
+        if (stateMachine?.snapshot?.state?.isIncident == true || manualSosActive) {
             latestFix?.let { recordEvent("TrackingFailure", it) }
         }
     }
 
-    private fun updateNotification(snapshot: SafetySnapshot) {
-        val trip = activeTrip ?: return
-        val alarm = snapshot.state != SafetyState.ArmedOnRoute && snapshot.state != SafetyState.SuspectedDeviation
-        val stateText = if (gpsHealthMonitor.signalLost && !alarm) {
-            "GPS signal lost. Route monitoring is temporarily degraded."
-        } else {
-            when (snapshot.state) {
-                SafetyState.ArmedOnRoute -> "Monitoring route to ${trip.destinationLabel}"
-                SafetyState.SuspectedDeviation -> "Checking a possible route deviation"
-                SafetyState.ConfirmedDeviationAlarm -> "Off route: asking driver to stop"
-                SafetyState.FinalWarning -> "Driver has 10 seconds to stop"
-                SafetyState.FinalStopVerification -> "Checking whether the vehicle stopped"
-                SafetyState.EmergencyEscalation -> "Emergency escalation active"
-                SafetyState.StoppedAfterAlarm -> "Vehicle stopped after alarm"
-            }
+    private fun updateNotification(trip: ActiveTripEntity, state: SafetyState) {
+        getSystemService(NotificationManager::class.java).notify(NotificationId, trackingNotification(trip, state))
+    }
+
+    private fun trackingNotification(trip: ActiveTripEntity, state: SafetyState): android.app.Notification {
+        val stateText = when (state) {
+            SafetyState.ArmedOnRoute -> if (manualSosActive) "SOS location sharing active" else "Monitoring route to ${trip.destinationLabel}"
+            SafetyState.SuspectedDeviation -> "Checking a possible route deviation"
+            SafetyState.ConfirmedDeviationAlarm -> "Off route: asking driver to stop"
+            SafetyState.FinalWarning -> "Final warning: asking driver to stop now"
+            SafetyState.FinalStopVerification -> "Checking whether the vehicle stopped"
+            SafetyState.EmergencyEscalation -> "Emergency escalation active"
+            SafetyState.StoppedAfterAlarm -> "Vehicle stopped after alarm"
         }
-        val notification = alertController.notification(
-            state = stateText,
-            alarm = alarm,
+        return alertController.notification(
+            state = buildString {
+                if (gpsHealthMonitor.signalLost) append("GPS signal lost. ")
+                append(stateText)
+                if (state.isIncident && !contacts.eligible) append(" · Automatic messages held")
+                if (TripRecording.active) append(if (TripRecording.error == null) " · Recording" else " · Recording issue")
+            },
+            alarm = state.isIncident,
             emergencyNumber = trip.emergencyNumber,
+            tripId = trip.id,
+            manualSosActive = manualSosActive,
         )
-        val manager = getSystemService(NotificationManager::class.java)
-        manager.notify(NotificationId, notification)
     }
 
     companion object {
         const val ActionStart = "com.routeguard.app.action.START"
         const val ActionCallNow = "com.routeguard.app.action.CALL_NOW"
         const val ActionSendAlertNow = "com.routeguard.app.action.SEND_ALERT_NOW"
+        internal const val ExtraSosTripId = "sos_trip_id"
+        internal const val ExtraSosRequestId = "sos_request_id"
+        internal const val ExtraSosRepeatConfirmed = "sos_repeat_confirmed"
         private const val Tag = "TripTrackingService"
         private const val NotificationId = 7001
         internal const val TrackingFailureNotificationId = 7002
-        private val IncidentStates = setOf(
-            SafetyState.ConfirmedDeviationAlarm, SafetyState.FinalWarning, SafetyState.FinalStopVerification,
-            SafetyState.EmergencyEscalation, SafetyState.StoppedAfterAlarm,
-        )
+        private const val RetryDelayMillis = 5_000L
+        private const val MaximumCurrentFixAgeMillis = 10_000L
     }
 }

@@ -56,25 +56,23 @@ class AppRepositoryTest {
         repository = AppRepository(dao, api, authStore)
     }
 
-    @Test
-    fun saveSetupPersistsDataAndRegistersUnregisteredInstallation() = runTest {
+    private fun stubMissingRegistration() {
         every { authStore.deviceToken } returns null
         every { authStore.installationId } returns "7d136e47-f15c-4b95-a426-b47c93c1b3d2"
         every { authStore.registrationToken } returns "registration-token"
         every { authStore.deviceToken = any() } just Runs
         coEvery { api.registerDevice(any()) } returns RegisterDeviceResponse("device", "new-token")
+    }
+
+    @Test
+    fun saveSetupOnlyUpdatesLocalSettingsAndContact() = runTest {
         val settings = settings()
         val contact = contact()
 
         repository.saveSetup(settings, contact)
 
         coVerify { dao.saveSetup(settings, contact) }
-        coVerify {
-            api.registerDevice(
-                RegisterDeviceRequest("7d136e47-f15c-4b95-a426-b47c93c1b3d2", "Asha", "registration-token"),
-            )
-        }
-        verify { authStore.deviceToken = "new-token" }
+        coVerify(exactly = 0) { api.registerDevice(any()) }
     }
 
     @Test
@@ -95,19 +93,30 @@ class AppRepositoryTest {
     @Test
     fun existingRegistrationIsReusedForPlaceSearch() = runTest {
         every { authStore.deviceToken } returns "existing-token"
-        coEvery { dao.getSettings() } returns settings()
         val place = place()
         coEvery { api.searchPlaces("hospital") } returns PlaceSearchResponse(listOf(place))
 
         assertThat(repository.searchPlaces("hospital")).containsExactly(place)
 
+        coVerify(exactly = 0) { dao.getSettings() }
         coVerify(exactly = 0) { api.registerDevice(any()) }
+    }
+
+    @Test
+    fun placeSearchUsesSavedPassengerNameWhenRegistrationIsMissing() = runTest {
+        stubMissingRegistration()
+        coEvery { dao.getSettings() } returns settings()
+        coEvery { api.searchPlaces("hospital") } returns PlaceSearchResponse()
+
+        repository.searchPlaces("hospital")
+
+        coVerify { api.registerDevice(RegisterDeviceRequest("7d136e47-f15c-4b95-a426-b47c93c1b3d2", "Asha", "registration-token")) }
+        verify { authStore.deviceToken = "new-token" }
     }
 
     @Test
     fun routeRequestCarriesOriginDestinationAndWaypoints() = runTest {
         every { authStore.deviceToken } returns "existing-token"
-        coEvery { dao.getSettings() } returns settings()
         val request = slot<RouteRequest>()
         val route = routeDto()
         coEvery { api.routes(capture(request)) } returns RoutesResponse(listOf(route))
@@ -117,6 +126,7 @@ class AppRepositoryTest {
 
         assertThat(repository.computeRoutes(origin, destination, listOf(waypoint))).containsExactly(route)
         assertThat(request.captured).isEqualTo(RouteRequest(origin, destination, listOf(waypoint)))
+        coVerify(exactly = 0) { dao.getSettings() }
     }
 
     @Test
@@ -188,12 +198,13 @@ class AppRepositoryTest {
         val request = slot<AlertRequest>()
         coEvery { api.sendAlert("server-trip", capture(request)) } returns Response.success(Unit)
 
-        repository.sendAlert(trip(), "early_warning", 28.61, 77.20)
+        repository.sendAlert(trip(), "early_warning", 28.61, 77.20, locationAtMillis = 1000)
 
         assertThat(request.captured.stage).isEqualTo("early_warning")
         assertThat(request.captured.idempotencyKey).isEqualTo("local-trip:early_warning")
         assertThat(request.captured.latitude).isEqualTo(28.61)
         assertThat(request.captured.longitude).isEqualTo(77.20)
+        assertThat(request.captured.locationAt).isEqualTo("1970-01-01T00:00:01Z")
     }
 
     @Test
@@ -206,7 +217,30 @@ class AppRepositoryTest {
         assertThat(request.captured.manual).isTrue()
         assertThat(request.captured.latitude).isNull()
         assertThat(request.captured.longitude).isNull()
-        assertThat(request.captured.idempotencyKey).isEqualTo("local-trip:emergency")
+        assertThat(request.captured.idempotencyKey).isEqualTo("local-trip:emergency:manual")
+        // A retry restored from an older queue has no explicit SOS request ID.
+        assertThat(alertIdempotencyKey("local-trip", "emergency", manual = true))
+            .isEqualTo(request.captured.idempotencyKey)
+        assertThat(alertIdempotencyKey("local-trip", "emergency", manual = false))
+            .isNotEqualTo(request.captured.idempotencyKey)
+        assertThat(request.captured.locationAt).isNull()
+    }
+
+    @Test
+    fun aManualAlertRetryKeepsItsRequestIdAndDropsAFutureSavedFixTime() = runTest {
+        val requests = mutableListOf<AlertRequest>()
+        coEvery { api.sendAlert("server-trip", capture(requests)) } returns Response.success(Unit)
+
+        repeat(2) {
+            repository.sendAlert(trip(), "emergency", 28.61, 77.2, 1_000,
+                manual = true, locationAtMillis = 2_000, manualSosRequestId = "sos-one")
+        }
+        repository.sendAlert(trip(), "emergency", null, null, 1_700, manual = true, manualSosRequestId = "sos-two")
+
+        assertThat(requests.map { it.idempotencyKey }).containsExactly(
+            "local-trip:emergency:manual:sos-one", "local-trip:emergency:manual:sos-one", "local-trip:emergency:manual:sos-two",
+        ).inOrder()
+        assertThat(requests.first().locationAt).isNull()
     }
 
     @Test
@@ -219,6 +253,14 @@ class AppRepositoryTest {
         }
 
         coVerify(exactly = 1) { api.sendAlert("server-trip", any()) }
+    }
+
+    @Test
+    fun earlyWarningWithoutAnEligibleContactCanBeSkipped() = runTest {
+        coEvery { api.sendAlert("server-trip", any()) } returns
+            Response.error(422, "no eligible contacts".toResponseBody())
+
+        assertThat(repository.sendAlert(trip(), "early_warning", 28.61, 77.20)).isFalse()
     }
 
     @Test

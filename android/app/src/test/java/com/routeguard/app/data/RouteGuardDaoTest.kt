@@ -6,6 +6,8 @@ import androidx.test.core.app.ApplicationProvider
 import com.google.common.truth.Truth.assertThat
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
+import org.json.JSONObject
+import java.io.File
 import org.junit.After
 import org.junit.Before
 import org.junit.Test
@@ -94,12 +96,17 @@ class RouteGuardDaoTest {
 
         assertThat(dao.getEvent("missing")).isNull()
         assertThat(dao.getEvent("same")!!.type).isEqualTo("second")
-        assertThat(dao.pendingEvents(1).map { it.id }).containsExactly("earlier")
-        assertThat(dao.pendingEvents(10).map { it.id }).containsExactly("earlier", "same").inOrder()
+        assertThat(dao.pendingEventIds(1)).containsExactly("earlier")
+        assertThat(dao.pendingEventIds()).containsExactly("earlier", "same").inOrder()
 
         dao.markEventUploaded("earlier")
         assertThat(dao.getEvent("earlier")!!.uploaded).isTrue()
-        assertThat(dao.pendingEvents(10).map { it.id }).containsExactly("same")
+        assertThat(dao.pendingEventIds()).containsExactly("same")
+        dao.markEventExhausted("same")
+        dao.markEventExhausted("earlier")
+        assertThat(dao.pendingEventIds()).isEmpty()
+        assertThat(dao.getEvent("earlier")!!.uploadExhausted).isFalse()
+        assertThat(dao.getEvent("same")!!.uploaded).isFalse()
     }
 
     @Test
@@ -110,18 +117,50 @@ class RouteGuardDaoTest {
         val failed = evidence("failed", "failed", 2_000)
         val uploading = evidence("uploading", "uploading", 3_000)
         val uploaded = evidence("uploaded", "uploaded", 4_000)
-        listOf(pending, failed, uploading, uploaded).forEach { dao.saveEvidence(it) }
+        listOf(pending, failed, uploading, uploaded, evidence("out", "exhausted", 5_000)).forEach { dao.saveEvidence(it) }
 
         assertThat(dao.getEvidence("missing")).isNull()
-        assertThat(dao.pendingEvidence().map { it.id }).containsExactly("pending", "failed").inOrder()
+        assertThat(dao.pendingEvidenceIds()).containsExactly("pending", "failed", "uploading").inOrder()
 
-        dao.updateEvidence(failed.copy(uploadState = "uploaded", serverEvidenceId = "server-evidence"))
+        dao.setEvidenceStatus(failed.id, "uploaded", "server-evidence")
+        assertThat(dao.setEvidenceStatus(failed.id, "failed")).isEqualTo(0)
+        assertThat(dao.setEvidenceStatus("out", "uploading")).isEqualTo(0)
         assertThat(dao.getEvidence("failed")!!.serverEvidenceId).isEqualTo("server-evidence")
-        assertThat(dao.pendingEvidence().map { it.id }).containsExactly("pending")
+        assertThat(dao.pendingEvidenceIds()).containsExactly("pending", "uploading")
 
         dao.deleteEvidence("pending")
         assertThat(dao.getEvidence("pending")).isNull()
         assertThat(dao.getEvidence("uploaded")).isEqualTo(uploaded)
+    }
+
+    @Test
+    fun v3UpgradeKeepsUnsentEventsEligibleAndExcludesAlreadyUploadedOnes() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val name = "upgrade-test.db"
+        val schema = JSONObject(File("schemas/com.routeguard.app.data.RouteGuardDatabase/3.json").readText())
+            .getJSONObject("database")
+        context.openOrCreateDatabase(name, Context.MODE_PRIVATE, null).use { db ->
+            val tables = schema.getJSONArray("entities")
+            for (index in 0 until tables.length()) {
+                val table = tables.getJSONObject(index)
+                val tableName = table.getString("tableName")
+                fun create(item: JSONObject) = db.execSQL(item.getString("createSql").replace("\${TABLE_NAME}", tableName))
+                create(table)
+                val indices = table.optJSONArray("indices") ?: continue
+                for (i in 0 until indices.length()) create(indices.getJSONObject(i))
+            }
+            db.execSQL("insert into safety_events values ('new','trip','fixture',1,0,0,1,null,0),('sent','trip','fixture',2,0,0,1,null,1)")
+            db.version = 3
+        }
+        val upgraded = Room.databaseBuilder(context, RouteGuardDatabase::class.java, name)
+            .addMigrations(RouteGuardDatabase.Migration3To4, RouteGuardDatabase.Migration4To5).allowMainThreadQueries().build()
+        try {
+            assertThat(upgraded.dao().pendingEventIds()).containsExactly("new")
+            assertThat(upgraded.dao().getEvent("sent")!!.uploaded).isTrue()
+        } finally {
+            upgraded.close()
+            context.deleteDatabase(name)
+        }
     }
 
     private fun settings(name: String) = SettingsEntity(

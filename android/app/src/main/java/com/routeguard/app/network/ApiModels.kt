@@ -95,7 +95,11 @@ data class AlertRequest(
     val longitude: Double?,
     val localTime: String,
     val manual: Boolean = false,
+    val locationAt: String? = null,
 )
+
+@Serializable
+data class AlertStatusResponse(val status: String)
 
 @Serializable
 data class EvidencePresignRequest(

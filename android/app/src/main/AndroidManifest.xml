@@ -39,6 +39,21 @@
             </intent-filter>
         </activity>
 
+        <service android:name=".field.FieldRecorderService" android:exported="false"
+            android:foregroundServiceType="location" android:process=":field" />
+        <provider
+            android:name=".field.FieldProcessProvider"
+            android:authorities="${applicationId}.field-init"
+            android:exported="false"
+            android:process=":field" />
+        <activity
+            android:name=".field.FieldTestActivity"
+            android:exported="false"
+            android:label="Home Safe drive recorder"
+            android:launchMode="singleTask"
+            android:process=":field"
+            android:taskAffinity="${applicationId}.field" />
+
         <service
             android:name=".tracking.TripTrackingService"
             android:exported="false"

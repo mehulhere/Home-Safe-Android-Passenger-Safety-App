@@ -2,13 +2,16 @@ package com.routeguard.app.ui
 
 import android.Manifest
 import android.app.Application
+import android.app.KeyguardManager
 import android.app.NotificationManager
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.os.SystemClock
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.google.android.gms.location.LocationServices
+import com.google.android.gms.location.CurrentLocationRequest
 import com.google.android.gms.location.Priority
 import com.google.android.gms.tasks.CancellationTokenSource
 import com.routeguard.app.EmergencyNumberResolver
@@ -49,9 +52,12 @@ data class PlannerState(
     val loadingRoute: Boolean = false,
     val startingTrip: Boolean = false,
     val savingSetup: Boolean = false,
+    val editingSafetySetup: Boolean = false,
+    val locatingOrigin: Boolean = false,
+    val setupError: String? = null,
     val error: String? = null,
 ) {
-    val busy: Boolean get() = searching || loadingRoute || startingTrip
+    val busy: Boolean get() = searching || loadingRoute || startingTrip || locatingOrigin
 }
 
 class RouteGuardViewModel(application: Application) : AndroidViewModel(application) {
@@ -68,9 +74,14 @@ class RouteGuardViewModel(application: Application) : AndroidViewModel(applicati
     val planner = _planner.asStateFlow()
     private var originJob: Job? = null
     private var routeJob: Job? = null
+    private var originMeasuredAtMillis: Long? = null
 
-    init {
-        refreshOrigin()
+    fun editSafetySetup() {
+        _planner.value = _planner.value.copy(editingSafetySetup = true, setupError = null)
+    }
+
+    fun cancelSafetySetupEdit() {
+        _planner.value = _planner.value.copy(editingSafetySetup = false, setupError = null)
     }
 
     fun saveSetup(
@@ -80,7 +91,7 @@ class RouteGuardViewModel(application: Application) : AndroidViewModel(applicati
         contactPhone: String,
     ) {
         if (_planner.value.savingSetup) return
-        _planner.value = _planner.value.copy(savingSetup = true, error = null)
+        _planner.value = _planner.value.copy(savingSetup = true, setupError = null)
         viewModelScope.launch {
             runCatching {
                 val setup = PlannerPolicy.validateSetup(passengerName, countryCode, contactName, contactPhone)
@@ -92,45 +103,74 @@ class RouteGuardViewModel(application: Application) : AndroidViewModel(applicati
                         cancellationCredentialPolicy = "DEVICE_CREDENTIAL",
                     ),
                     TrustedContactEntity(
-                        id = UUID.randomUUID().toString(),
+                        id = contacts.value.firstOrNull()?.id ?: UUID.randomUUID().toString(),
                         displayName = setup.contactName,
                         phoneNumberE164 = setup.contactPhone,
                     ),
                 )
+            }.onSuccess {
+                _planner.value = _planner.value.copy(editingSafetySetup = false)
             }.onFailure {
                 ensureActive()
-                updateError(it.message)
+                _planner.value = _planner.value.copy(setupError = it.message ?: "Unable to save safety setup")
             }
             _planner.value = _planner.value.copy(savingSetup = false)
         }
     }
 
-    fun refreshOrigin() {
-        if (_planner.value.startingTrip) return
-        if (ContextCompat.checkSelfPermission(getApplication(), Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
-            updateError("Precise location permission is required")
+    suspend fun resumeProtectionOrPlanner(hasPlannerPermissions: Boolean) {
+        // The UI flow initially contains null even when Room has an unfinished trip.
+        val trip = app.container.database.dao().getActiveTrip()
+        if (trip == null) {
+            if (hasPlannerPermissions) refreshOrigin()
             return
         }
+        try {
+            // Called only while the activity is resumed. The service promotes itself
+            // after checking permissions and serializes this with sticky restarts.
+            app.startService(Intent(app, TripTrackingService::class.java).setAction(TripTrackingService.ActionStart))
+        } catch (_: RuntimeException) {
+            app.container.database.dao().markTrackingUnavailable(trip.id)
+        }
+    }
+
+    fun refreshOrigin() {
+        if (_planner.value.startingTrip) return
+        if (ContextCompat.checkSelfPermission(app, Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) return
         originJob?.cancel()
+        _planner.value = _planner.value.copy(locatingOrigin = true)
         originJob = viewModelScope.launch {
             runCatching { currentLocation() }
                 .onSuccess { location ->
                     ensureActive()
-                    if (_planner.value.startingTrip) return@launch
-                    val origin = CoordinateDto(location.latitude, location.longitude)
-                    val changed = _planner.value.origin != origin
-                    _planner.value = _planner.value.copy(
-                        origin = origin,
-                        error = null,
-                    )
-                    if (changed && _planner.value.destination != null) recalculateRoutes()
+                    updateOrigin(location)
                 }
                 .onFailure {
                     ensureActive()
                     updateError(it.message ?: "Unable to read current location")
                 }
+            _planner.value = _planner.value.copy(locatingOrigin = false)
         }
     }
+
+    private fun updateOrigin(location: android.location.Location): Boolean {
+        val state = _planner.value
+        val point = GeoPoint(location.latitude, location.longitude)
+        originMeasuredAtMillis = location.elapsedRealtimeNanos / 1_000_000
+        val changed = state.origin?.let {
+            RouteGeometry.haversineMetres(GeoPoint(it.latitude, it.longitude), point) >= PlannerOriginMovementMetres
+        } ?: true
+        _planner.value = state.copy(
+            origin = if (changed) CoordinateDto(point.latitude, point.longitude) else state.origin,
+            error = null,
+        )
+        if (state.destination != null && (changed || (!state.loadingRoute && state.routes.isEmpty()))) recalculateRoutes()
+        return changed
+    }
+
+    private fun hasFreshOrigin(): Boolean = originMeasuredAtMillis?.let {
+        SystemClock.elapsedRealtime() - it in 0..PlannerOriginMaxAgeMillis
+    } == true
 
     fun searchPlaces(query: String) {
         if (_planner.value.searching || _planner.value.startingTrip) return
@@ -156,15 +196,22 @@ class RouteGuardViewModel(application: Application) : AndroidViewModel(applicati
 
     fun selectDestination(place: PlaceDto) {
         if (_planner.value.startingTrip) return
-        _planner.value = _planner.value.copy(destination = place, placeResults = emptyList(), waypoints = emptyList())
-        recalculateRoutes()
+        routeJob?.cancel()
+        _planner.value = _planner.value.copy(
+            destination = place, placeResults = emptyList(), waypoints = emptyList(),
+            routes = emptyList(), selectedRouteIndex = 0, loadingRoute = false,
+        )
+        if (hasFreshOrigin()) recalculateRoutes() else refreshOrigin()
     }
 
     fun addWaypoint(point: CoordinateDto) {
         val state = _planner.value
         if (state.startingTrip || !PlannerPolicy.canAddWaypoint(state.destination != null, state.waypoints.size)) return
-        _planner.value = state.copy(waypoints = state.waypoints + point)
-        recalculateRoutes()
+        routeJob?.cancel()
+        _planner.value = state.copy(
+            waypoints = state.waypoints + point, routes = emptyList(), selectedRouteIndex = 0, loadingRoute = false,
+        )
+        if (hasFreshOrigin()) recalculateRoutes() else refreshOrigin()
     }
 
     fun selectRoute(index: Int) {
@@ -176,11 +223,18 @@ class RouteGuardViewModel(application: Application) : AndroidViewModel(applicati
     fun beginTrip() {
         val state = _planner.value
         if (state.busy || activeTrip.value != null) return
+        if (!app.getSystemService(KeyguardManager::class.java).isDeviceSecure) {
+            return updateError("Set a device PIN, pattern, or password before starting protection")
+        }
         val destination = state.destination ?: return updateError("Choose a destination")
         val route = state.routes.getOrNull(state.selectedRouteIndex) ?: return updateError("Choose a route")
         _planner.value = state.copy(startingTrip = true, error = null)
         viewModelScope.launch {
             runCatching {
+                if (!hasFreshOrigin() && updateOrigin(currentLocation())) {
+                    _planner.value = _planner.value.copy(startingTrip = false)
+                    return@launch
+                }
                 val saved = SavedRouteEntity(
                     id = UUID.randomUUID().toString(),
                     destinationLabel = destination.displayName.text,
@@ -209,9 +263,19 @@ class RouteGuardViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
-    fun sendManualAlert() {
+    fun sendManualAlert(repeatConfirmed: Boolean) {
         val trip = activeTrip.value ?: return
-        AlertDeliveryWorker.enqueue(app, trip.id, "emergency", trip.latestLatitude, trip.latestLongitude, manual = true)
+        val requestId = UUID.randomUUID().toString()
+        try {
+            app.startService(
+                Intent(app, TripTrackingService::class.java).setAction(TripTrackingService.ActionSendAlertNow)
+                    .putExtra(TripTrackingService.ExtraSosTripId, trip.id)
+                    .putExtra(TripTrackingService.ExtraSosRequestId, requestId)
+                    .putExtra(TripTrackingService.ExtraSosRepeatConfirmed, repeatConfirmed),
+            )
+        } catch (_: RuntimeException) {
+            viewModelScope.launch { AlertDeliveryWorker.enqueueManualSos(app, trip.id, requestId, repeatConfirmed) }
+        }
     }
 
     fun callNow() {
@@ -225,6 +289,7 @@ class RouteGuardViewModel(application: Application) : AndroidViewModel(applicati
             repository.endTrip(tripId)
             app.stopService(Intent(app, TripTrackingService::class.java))
             app.getSystemService(NotificationManager::class.java).cancel(TripTrackingService.TrackingFailureNotificationId)
+            refreshOrigin()
         }
     }
 
@@ -269,18 +334,29 @@ class RouteGuardViewModel(application: Application) : AndroidViewModel(applicati
                 PackageManager.PERMISSION_GRANTED,
         ) { "Precise location permission is required" }
         return suspendCancellableCoroutine { continuation ->
-        val tokenSource = CancellationTokenSource()
-        continuation.invokeOnCancellation { tokenSource.cancel() }
-        locationClient.getCurrentLocation(Priority.PRIORITY_HIGH_ACCURACY, tokenSource.token)
-            .addOnSuccessListener { location ->
-                if (location != null) continuation.resume(location)
-                else continuation.resumeWithException(IllegalStateException("No current location is available"))
-            }
-            .addOnFailureListener(continuation::resumeWithException)
+            val tokenSource = CancellationTokenSource()
+            continuation.invokeOnCancellation { tokenSource.cancel() }
+            val request = CurrentLocationRequest.Builder()
+                .setPriority(Priority.PRIORITY_HIGH_ACCURACY)
+                .setMaxUpdateAgeMillis(5_000)
+                .setDurationMillis(12_000)
+                .build()
+            locationClient.getCurrentLocation(request, tokenSource.token)
+                .addOnSuccessListener { location ->
+                    val age = location?.let { SystemClock.elapsedRealtime() - it.elapsedRealtimeNanos / 1_000_000 }
+                    if (location != null && age != null && age in 0..PlannerOriginMaxAgeMillis) continuation.resume(location)
+                    else continuation.resumeWithException(IllegalStateException("No recent location is available"))
+                }
+                .addOnFailureListener(continuation::resumeWithException)
         }
     }
 
     private fun updateError(message: String?) {
         _planner.value = _planner.value.copy(error = message ?: "Unknown error")
+    }
+
+    private companion object {
+        const val PlannerOriginMaxAgeMillis = 30_000L
+        const val PlannerOriginMovementMetres = 25.0
     }
 }

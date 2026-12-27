@@ -31,6 +31,12 @@ interface RouteGuardApi {
     @POST("api/v1/trips/{tripId}/alerts")
     suspend fun sendAlert(@Path("tripId") tripId: String, @Body body: AlertRequest): Response<Unit>
 
+    @GET("api/v1/trips/{tripId}/alerts")
+    suspend fun alertStatus(
+        @Path("tripId") tripId: String,
+        @Query("idempotencyKey") idempotencyKey: String,
+    ): Response<AlertStatusResponse>
+
     @POST("api/v1/trips/{tripId}/evidence/presign")
     suspend fun presignEvidence(
         @Path("tripId") tripId: String,

@@ -9,6 +9,7 @@ import javax.crypto.SecretKey
 internal object AndroidEvidenceKeyStore {
     private const val KeyAlias = "routeguard-evidence-v1"
 
+    @Synchronized
     fun getOrCreate(): SecretKey {
         val keyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
         (keyStore.getKey(KeyAlias, null) as? SecretKey)?.let { return it }

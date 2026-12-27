@@ -10,6 +10,8 @@ import android.media.AudioManager
 import android.media.ToneGenerator
 import android.net.Uri
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
@@ -23,6 +25,9 @@ import java.util.Locale
 class SafetyAlertController(private val context: Context) : TextToSpeech.OnInitListener {
     private val audioManager = context.getSystemService(AudioManager::class.java)
     private val toneGenerator = runCatching { ToneGenerator(AudioManager.STREAM_ALARM, 100) }.getOrNull()
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val pendingSpeech = ArrayDeque<String>()
+    private var released = false
     private val textToSpeech = TextToSpeech(context, this)
     private val vibrator: Vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
         context.getSystemService(VibratorManager::class.java).defaultVibrator
@@ -31,27 +36,30 @@ class SafetyAlertController(private val context: Context) : TextToSpeech.OnInitL
         context.getSystemService(Context.VIBRATOR_SERVICE) as Vibrator
     }
     private var ttsReady = false
-    private val audioFocusRequest = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-        AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE)
-            .setAudioAttributes(
-                AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_ALARM)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                    .build(),
-            )
-            .build()
-    } else null
+    private val audioFocusRequest = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE)
+        .setAudioAttributes(
+            AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_ALARM)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                .build(),
+        )
+        .build()
 
     override fun onInit(status: Int) {
-        ttsReady = status == TextToSpeech.SUCCESS
-        if (ttsReady) {
-            textToSpeech.language = Locale.getDefault()
-            textToSpeech.setSpeechRate(0.9f)
+        mainHandler.post {
+            if (released) return@post
+            ttsReady = status == TextToSpeech.SUCCESS
+            if (ttsReady) {
+                textToSpeech.language = Locale.getDefault()
+                textToSpeech.setSpeechRate(0.9f)
+                pendingSpeech.forEach { speak(it, flush = false) }
+            }
+            pendingSpeech.clear()
         }
     }
 
     fun startAlarm() {
-        requestAudioFocus()
+        audioManager.requestAudioFocus(audioFocusRequest)
         toneGenerator?.startTone(ToneGenerator.TONE_CDMA_ALERT_CALL_GUARD, 10_000)
         vibrateAlarm()
     }
@@ -61,7 +69,11 @@ class SafetyAlertController(private val context: Context) : TextToSpeech.OnInitL
     }
 
     fun speak(message: String, flush: Boolean = true) {
-        if (!ttsReady) return
+        if (!ttsReady) {
+            if (flush) pendingSpeech.clear()
+            if (pendingSpeech.size < 4) pendingSpeech.add(message)
+            return
+        }
         textToSpeech.speak(
             message,
             if (flush) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD,
@@ -75,30 +87,32 @@ class SafetyAlertController(private val context: Context) : TextToSpeech.OnInitL
         speak("The vehicle has stopped")
     }
 
-    fun announceGpsSignalLost() {
-        vibrator.vibrate(VibrationEffect.createWaveform(longArrayOf(0, 500, 250, 500, 250, 500), -1))
-        speak("GPS signal lost. Route monitoring is temporarily degraded.")
+    fun announceGpsSignalLost(alarm: Boolean) {
+        if (!alarm) vibrator.vibrate(VibrationEffect.createWaveform(longArrayOf(0, 500, 250, 500, 250, 500), -1))
+        speak("GPS signal lost. Route monitoring is temporarily degraded.", flush = !alarm)
     }
 
     fun announceGpsSignalRestored() {
-        speak("GPS tracking restored")
+        speak("GPS tracking restored", flush = false)
     }
 
     fun stopAlarm() {
         toneGenerator?.stopTone()
         vibrator.cancel()
         textToSpeech.stop()
-        abandonAudioFocus()
+        pendingSpeech.clear()
+        audioManager.abandonAudioFocusRequest(audioFocusRequest)
     }
 
-    fun notification(state: String, alarm: Boolean, emergencyNumber: String) =
+    fun notification(state: String, alarm: Boolean, emergencyNumber: String, tripId: String, manualSosActive: Boolean) =
         NotificationCompat.Builder(
             context,
             if (alarm) NotificationChannels.AlarmChannelId else NotificationChannels.TrackingChannelId,
         )
             .setSmallIcon(android.R.drawable.ic_secure)
-            .setContentTitle(if (alarm) "RouteGuard safety alarm" else "RouteGuard protection active")
+            .setContentTitle(if (alarm) "Home Safe safety alarm" else "Home Safe protection active")
             .setContentText(state)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(state))
             .setContentIntent(activityPendingIntent())
             .setOngoing(true)
             .setOnlyAlertOnce(!alarm)
@@ -114,12 +128,13 @@ class SafetyAlertController(private val context: Context) : TextToSpeech.OnInitL
             )
             .addAction(
                 android.R.drawable.ic_dialog_alert,
-                "Send alert now",
-                servicePendingIntent(TripTrackingService.ActionSendAlertNow),
+                if (manualSosActive) "Open SOS controls" else "Send alert now",
+                if (manualSosActive) activityPendingIntent() else sosPendingIntent(tripId),
             )
             .build()
 
     fun release() {
+        released = true
         stopAlarm()
         textToSpeech.shutdown()
         toneGenerator?.release()
@@ -138,30 +153,15 @@ class SafetyAlertController(private val context: Context) : TextToSpeech.OnInitL
         PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
     )
 
-    private fun servicePendingIntent(action: String): PendingIntent = PendingIntent.getService(
+    private fun sosPendingIntent(tripId: String): PendingIntent = PendingIntent.getService(
         context,
-        action.hashCode(),
-        Intent(context, TripTrackingService::class.java).setAction(action),
+        12,
+        Intent(context, TripTrackingService::class.java)
+            .setAction(TripTrackingService.ActionSendAlertNow)
+            .setData(Uri.fromParts("homesafe", "trip:$tripId", null))
+            .putExtra(TripTrackingService.ExtraSosTripId, tripId),
         PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
     )
-
-    private fun requestAudioFocus() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            audioFocusRequest?.let(audioManager::requestAudioFocus)
-        } else {
-            @Suppress("DEPRECATION")
-            audioManager.requestAudioFocus(null, AudioManager.STREAM_ALARM, AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
-        }
-    }
-
-    private fun abandonAudioFocus() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            audioFocusRequest?.let(audioManager::abandonAudioFocusRequest)
-        } else {
-            @Suppress("DEPRECATION")
-            audioManager.abandonAudioFocus(null)
-        }
-    }
 
     companion object {
         private fun dialerIntent(number: String) = Intent(Intent.ACTION_DIAL, Uri.parse("tel:$number"))

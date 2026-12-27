@@ -36,13 +36,10 @@ class AppRepository(
     val contacts: Flow<List<TrustedContactEntity>> = dao.observeContacts()
     val activeTrip: Flow<ActiveTripEntity?> = dao.observeActiveTrip()
 
-    suspend fun saveSetup(settings: SettingsEntity, contact: TrustedContactEntity) {
-        dao.saveSetup(settings, contact)
-        ensureRegistered(settings.passengerName)
-    }
+    suspend fun saveSetup(settings: SettingsEntity, contact: TrustedContactEntity) = dao.saveSetup(settings, contact)
 
     suspend fun searchPlaces(query: String): List<PlaceDto> {
-        ensureRegistered(dao.getSettings()?.passengerName)
+        ensureRegistered()
         return api.searchPlaces(query).places
     }
 
@@ -51,7 +48,7 @@ class AppRepository(
         destination: CoordinateDto,
         intermediates: List<CoordinateDto>,
     ): List<RouteDto> {
-        ensureRegistered(dao.getSettings()?.passengerName)
+        ensureRegistered()
         return api.routes(RouteRequest(origin, destination, intermediates)).routes
     }
 
@@ -111,7 +108,9 @@ class AppRepository(
         longitude: Double?,
         occurredAtMillis: Long = System.currentTimeMillis(),
         manual: Boolean = false,
-    ) {
+        locationAtMillis: Long? = null,
+        manualSosRequestId: String? = null,
+    ): Boolean {
         val serverTripId = requireNotNull(trip.serverTripId) { "Trip has not been registered with the alert server" }
         val time = DateTimeFormatter.ofPattern("h:mm a z")
             .withZone(ZoneId.systemDefault())
@@ -120,24 +119,32 @@ class AppRepository(
             serverTripId,
             AlertRequest(
                 stage = stage,
-                idempotencyKey = "${trip.id}:$stage",
+                idempotencyKey = alertIdempotencyKey(trip.id, stage, manual, manualSosRequestId),
                 latitude = latitude,
                 longitude = longitude,
                 localTime = time,
                 manual = manual,
+                locationAt = locationAtMillis?.takeIf { it in 1..occurredAtMillis }
+                    ?.let { Instant.ofEpochMilli(it).toString() },
             ),
         )
+        if (stage == "early_warning" && response.code() == 422) return false
         check(response.isSuccessful) { "Alert delivery request failed with HTTP ${response.code()}" }
+        return true
     }
 
     suspend fun endTrip(tripId: String) = dao.endTrip(tripId, System.currentTimeMillis())
 
-    private suspend fun ensureRegistered(displayName: String?) = registrationMutex.withLock {
+    private suspend fun ensureRegistered(displayName: String? = null) = registrationMutex.withLock {
         if (authStore.deviceToken != null) return@withLock
+        val name = displayName ?: dao.getSettings()?.passengerName
         val request = withContext(Dispatchers.IO) {
-            RegisterDeviceRequest(authStore.installationId, displayName, authStore.registrationToken)
+            RegisterDeviceRequest(authStore.installationId, name, authStore.registrationToken)
         }
         val response = api.registerDevice(request)
         authStore.deviceToken = response.token
     }
 }
+
+internal fun alertIdempotencyKey(tripId: String, stage: String, manual: Boolean, manualSosRequestId: String? = null): String =
+    if (manual) "$tripId:$stage:manual" + (manualSosRequestId?.let { ":$it" } ?: "") else "$tripId:$stage"
