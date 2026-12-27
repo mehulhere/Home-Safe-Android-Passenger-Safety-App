@@ -18,6 +18,13 @@ jobs:
           set -euo pipefail
           cc -std=c11 -Wall -Wextra -Werror ios/HomeSafe/HSRouteDetector.c ios/tests/route_detector_test.c -lm -o "$RUNNER_TEMP/hs-detector"
           "$RUNNER_TEMP/hs-detector"
+      - name: Verify motion model and advisory checks
+        run: |
+          set -euo pipefail
+          cc -std=c11 -Wall -Wextra -Werror ios/HomeSafe/HSMotionModel.c ios/tests/motion_model_test.c -lm -o "$RUNNER_TEMP/hs-model"
+          "$RUNNER_TEMP/hs-model" ios/HomeSafe/witness.bin
+          cc -std=c11 -Wall -Wextra -Werror ios/HomeSafe/{HSRouteDetector,HSMotionModel,HSMotionCheck}.c ios/tests/motion_check_test.c -lm -o "$RUNNER_TEMP/hs-motion"
+          "$RUNNER_TEMP/hs-motion" ios/HomeSafe/witness.bin
       - name: Build unsigned iOS device app
         shell: bash
         run: |
@@ -28,6 +35,7 @@ jobs:
             ARCHS=arm64 CURRENT_PROJECT_VERSION="$GITHUB_RUN_NUMBER" CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY='' build
           app="$RUNNER_TEMP/Derived/Build/Products/Release-iphoneos/HomeSafe.app"
           test -x "$app/HomeSafe"
+          cmp ios/HomeSafe/witness.bin "$app/witness.bin"
           test "$(xcrun lipo -archs "$app/HomeSafe")" = arm64
           xcrun vtool -show-build "$app/HomeSafe" | grep -E 'platform[[:space:]]+IOS$'
           test "$(plutil -extract DTPlatformName raw "$app/Info.plist")" = iphoneos
@@ -138,6 +146,7 @@ jobs:
           ditto -x -k export/HomeSafe.ipa verified
           app=verified/Payload/HomeSafe.app
           codesign --verify --strict "$app"
+          cmp "$GITHUB_WORKSPACE/ios/HomeSafe/witness.bin" "$app/witness.bin"
           test "$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")" = "$BUNDLE_ID"
           test "$(plutil -extract CFBundleVersion raw "$app/Info.plist")" = "$GITHUB_RUN_NUMBER"
           codesign -d --entitlements :- "$app" > signed.plist 2>/dev/null

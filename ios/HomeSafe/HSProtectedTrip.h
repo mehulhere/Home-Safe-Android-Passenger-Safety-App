@@ -9,6 +9,7 @@
 @property (nonatomic, readonly) HSObservation status;
 @property (nonatomic, readonly) NSString *warning;
 @property (nonatomic, readonly) BOOL recording;
+@property (nonatomic, readonly) NSString *motionSummary;
 + (BOOL)pending;
 + (BOOL)discardUnreadable;
 + (instancetype)restore;

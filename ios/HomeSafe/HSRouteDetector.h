@@ -15,6 +15,9 @@ typedef struct {
     bool accepted;    // True only on an update with a newly trusted fix.
     double distance;  // Metres to route at the last trusted fix, zero before the first.
     double alarmSeconds;
+    // Read-only evidence for the optional motion observer, only valid when accepted.
+    double lateral, remaining;
+    bool ambiguous;
 } HSObservation;
 
 // Copies the route. Returns NULL for invalid input or allocation failure.

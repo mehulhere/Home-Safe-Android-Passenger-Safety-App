@@ -25,7 +25,7 @@
     LAContext *_auth;
     HSProtectedTrip *_trip;
     HSRoutePreview *_map;
-    UILabel *_status, *_signal, *_advice;
+    UILabel *_status, *_signal, *_advice, *_motionInfo;
     CGSize _size;
     CGFloat _y, _width, _left, _top;
 }
@@ -159,7 +159,7 @@
         UIButton *begin = HSButton(_arming ? @"Checking access…" : @"Begin protected trip",@"shield.fill",@"begin",self,@selector(arm));
         begin.enabled = !_arming;
         [self add:begin height:56];
-        [self label:@"Keep sound on. Focus and notification settings can silence alerts. Use your device lock to end the trip."
+        [self label:@"Motion checks run locally for context. Only GPS can trigger an alarm. Keep sound on and check Focus settings."
               style:UIFontTextStyleFootnote color:HSMuted()];
     } else if (!_results.count && !_busy && !_waiting) {
         _y += 8;
@@ -208,6 +208,9 @@
         [self label:[@"To " stringByAppendingString:_trip.destination] style:UIFontTextStyleHeadline color:HSInk()];
         _signal = HSLabel(@"",UIFontTextStyleSubheadline,HSMuted());
         [self add:_signal height:28];
+        _motionInfo = HSLabel(@"",UIFontTextStyleFootnote,HSMuted());
+        _motionInfo.accessibilityIdentifier = @"motion-check";
+        [self add:_motionInfo height:MAX(38,[UIFont preferredFontForTextStyle:UIFontTextStyleFootnote].lineHeight*2)];
         [self preview:_trip.points height:MAX(130,MIN(275,_size.height-520))];
         _advice = HSLabel(@"",UIFontTextStyleHeadline,HSInk());
         [self add:_advice height:MAX(55,[UIFont preferredFontForTextStyle:UIFontTextStyleHeadline].lineHeight*3)];
@@ -432,6 +435,7 @@
         lost ? @"Check location access and move to a clearer GPS signal." :
         !fix ? @"Waiting for GPS before checking your route." :
         state.suspect ? @"Checking a possible detour." : @"Monitoring your route on this iPhone.";
+    _motionInfo.text = lost ? @"Motion check paused · GPS unavailable" : _trip.motionSummary;
     _map.alarm = state.alarm;
     _map.position = fix; [_map setNeedsDisplay];
 }

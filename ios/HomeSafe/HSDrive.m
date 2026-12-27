@@ -39,6 +39,7 @@ static BOOL roomAvailable(void) {
     NSMutableDictionary *_meta, *_counts, *_gaps, *_last;
     NSString *_motionStatus;
     CMMotionManager *_motion;
+    BOOL _sharedMotion;
     CMAltimeter *_altimeter;
     NSOperationQueue *_queue;
 }
@@ -91,7 +92,17 @@ static BOOL roomAvailable(void) {
 }
 
 - (instancetype)initHighFidelity:(BOOL)high reference:(NSString *)reference {
+    return [self initHighFidelity:high reference:reference manager:nil];
+}
+
+- (instancetype)initProtectedHighFidelity:(BOOL)high manager:(CMMotionManager *)manager {
+    return [self initHighFidelity:high reference:nil manager:manager];
+}
+
+- (instancetype)initHighFidelity:(BOOL)high reference:(NSString *)reference manager:(CMMotionManager *)manager {
     if (!(self = [super init])) return nil;
+    _sharedMotion = manager != nil;
+    _motion = manager;
     NSFileManager *files = NSFileManager.defaultManager;
     NSDictionary *protection = @{NSFileProtectionKey:NSFileProtectionCompleteUntilFirstUserAuthentication};
     if (![files createDirectoryAtPath:root() withIntermediateDirectories:YES attributes:protection error:NULL]) return nil;
@@ -181,7 +192,7 @@ static BOOL roomAvailable(void) {
             self.failed = YES;
             return;
         }
-        if (last && time - last.doubleValue > ([kind isEqual:@"heading"] ? 2.5 : .5)) {
+        if (last && time - last.doubleValue > (([kind isEqual:@"heading"] || [kind isEqual:@"motionReview"]) ? 2.5 : .5)) {
             _gaps[kind] = @([_gaps[kind] integerValue]+1);
         }
         _last[kind] = @(time);
@@ -197,11 +208,11 @@ static BOOL roomAvailable(void) {
 }
 
 - (void)startMotion {
-    _motion = [CMMotionManager new];
+    if (!_motion) _motion = [CMMotionManager new];
     _queue = [NSOperationQueue new];
     _queue.maxConcurrentOperationCount = 1;
     _motion.accelerometerUpdateInterval = _motion.gyroUpdateInterval = .02;
-    _motion.deviceMotionUpdateInterval = .04;
+    if (!_sharedMotion) _motion.deviceMotionUpdateInterval = .04;
     _motion.magnetometerUpdateInterval = .1;
     __weak HSDrive *owner = self;
     // Core Motion reports acceleration in g with gravity pointing down. Use Android's sign and SI units.
@@ -220,13 +231,10 @@ static BOOL roomAvailable(void) {
         CMMagneticField m = data.magneticField;
         [owner sample:@"magnetic" at:data.timestamp values:@[@(m.x), @(m.y), @(m.z)]];
     }];
-    if (_motion.deviceMotionAvailable) [_motion startDeviceMotionUpdatesToQueue:_queue withHandler:^(CMDeviceMotion *data, NSError *error) {
-        if (!data) return;
-        CMAcceleration g = data.gravity;
-        CMQuaternion q = data.attitude.quaternion;
-        [owner sample:@"gravity" at:data.timestamp values:@[@(-g.x*9.80665), @(-g.y*9.80665), @(-g.z*9.80665)]];
-        [owner sample:@"rotation" at:data.timestamp values:@[@(q.x), @(q.y), @(q.z), @(q.w)]];
-    }];
+    if (!_sharedMotion && _motion.deviceMotionAvailable)
+        [_motion startDeviceMotionUpdatesToQueue:_queue withHandler:^(CMDeviceMotion *data, NSError *error) {
+            if (data) [owner addDeviceMotion:data];
+        }];
     if (CMAltimeter.isRelativeAltitudeAvailable) {
         _altimeter = [CMAltimeter new];
         [_altimeter startRelativeAltitudeUpdatesToQueue:_queue withHandler:^(CMAltitudeData *data, NSError *error) {
@@ -235,11 +243,28 @@ static BOOL roomAvailable(void) {
     }
 }
 
+- (void)addDeviceMotion:(CMDeviceMotion *)data {
+    if (!self.highFidelity) return;
+    CMAcceleration g = data.gravity;
+    CMQuaternion q = data.attitude.quaternion;
+    [self sample:@"gravity" at:data.timestamp values:@[@(-g.x*9.80665), @(-g.y*9.80665), @(-g.z*9.80665)]];
+    [self sample:@"rotation" at:data.timestamp values:@[@(q.x), @(q.y), @(q.z), @(q.w)]];
+    if (_sharedMotion) {
+        CMRotationRate r = data.rotationRate;
+        CMAcceleration a = data.userAcceleration;
+        [self sample:@"deviceMotion" at:data.timestamp values:@[@(r.x), @(r.y), @(r.z), @(a.x), @(a.y), @(a.z)]];
+    }
+}
+
+- (void)addMotionReview:(NSArray<NSNumber *> *)values at:(double)time {
+    [self sample:@"motionReview" at:time values:values];
+}
+
 - (void)stopMotion {
     @synchronized (self) { if (self.highFidelity) _motionStatus = @"opted_out"; }
     [_motion stopGyroUpdates];
     [_motion stopAccelerometerUpdates];
-    [_motion stopDeviceMotionUpdates];
+    if (!_sharedMotion) [_motion stopDeviceMotionUpdates];
     [_motion stopMagnetometerUpdates];
     [_altimeter stopRelativeAltitudeUpdates];
     [_queue cancelAllOperations];
