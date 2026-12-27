@@ -104,7 +104,7 @@ class SafetyAlertController(private val context: Context) : TextToSpeech.OnInitL
         audioManager.abandonAudioFocusRequest(audioFocusRequest)
     }
 
-    fun notification(state: String, alarm: Boolean, emergencyNumber: String, tripId: String, manualSosActive: Boolean) =
+    fun notification(state: String, alarm: Boolean, emergencyNumber: String, tripId: String, manualSosActive: Boolean, contactAlerts: Boolean) =
         NotificationCompat.Builder(
             context,
             if (alarm) NotificationChannels.AlarmChannelId else NotificationChannels.TrackingChannelId,
@@ -126,11 +126,13 @@ class SafetyAlertController(private val context: Context) : TextToSpeech.OnInitL
                     context, 11, dialerIntent(emergencyNumber), PendingIntent.FLAG_IMMUTABLE,
                 ),
             )
-            .addAction(
-                android.R.drawable.ic_dialog_alert,
-                if (manualSosActive) "Open SOS controls" else "Send alert now",
-                if (manualSosActive) activityPendingIntent() else sosPendingIntent(tripId),
-            )
+            .apply {
+                if (contactAlerts) addAction(
+                    android.R.drawable.ic_dialog_alert,
+                    if (manualSosActive) "Open SOS controls" else "Send alert now",
+                    if (manualSosActive) activityPendingIntent() else sosPendingIntent(tripId),
+                )
+            }
             .build()
 
     fun release() {

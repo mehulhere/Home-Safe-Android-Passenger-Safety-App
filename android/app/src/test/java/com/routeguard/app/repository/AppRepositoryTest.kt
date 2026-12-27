@@ -141,6 +141,29 @@ class AppRepositoryTest {
     }
 
     @Test
+    fun localTripUsesNoContactsAndNeverCreatesAServerTrip() = runTest {
+        val local = AppRepository(dao, api, authStore, localAlertsOnly = true)
+        coEvery { dao.getSettings() } returns settings()
+        val trip = local.beginTrip(savedRoute())
+        assertThat(trip.serverTripId).isNull()
+        coVerify { dao.saveActiveTrip(trip) }
+        coVerify(exactly = 0) { dao.getContacts() }
+        coVerify(exactly = 0) { api.registerDevice(any()) }
+        coVerify(exactly = 0) { api.createTrip(any()) }
+    }
+
+    @Test
+    fun localPlanningRegistersWithoutAPassengerName() = runTest {
+        val local = AppRepository(dao, api, authStore, localAlertsOnly = true)
+        stubMissingRegistration()
+        coEvery { dao.getSettings() } returns settings()
+        coEvery { api.searchPlaces("metro") } returns PlaceSearchResponse()
+        local.searchPlaces("metro")
+        coVerify { api.registerDevice(match { it.displayName == null }) }
+        coVerify(exactly = 0) { dao.getSettings() }
+    }
+
+    @Test
     fun beginTripRequiresAtLeastOneContact() {
         coEvery { dao.getSettings() } returns settings()
         coEvery { dao.getContacts() } returns emptyList()

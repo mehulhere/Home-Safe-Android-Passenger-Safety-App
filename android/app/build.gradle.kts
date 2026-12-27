@@ -28,6 +28,7 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables.useSupportLibrary = true
         buildConfigField("String", "ROUTEGUARD_API_BASE_URL", "\"${providers.gradleProperty("routeguardApiBaseUrl").orElse("http://10.0.2.2:3000/").get()}\"")
+        buildConfigField("boolean", "LOCAL_ALERTS_ONLY", "false")
         val mapsKey = providers.gradleProperty("mapsApiKey").orNull?.trim()
             ?.takeUnless { it.isEmpty() || it == "REPLACE_ME" || it == "YOUR_ANDROID_MAPS_KEY" }
         manifestPlaceholders["MAPS_API_KEY"] = mapsKey ?: "REPLACE_ME"
@@ -45,6 +46,8 @@ android {
         }
         create("website") {
             initWith(getByName("release"))
+            buildConfigField("String", "ROUTEGUARD_API_BASE_URL", "\"https://mehulpahuja.dev/\"")
+            buildConfigField("boolean", "LOCAL_ALERTS_ONLY", "true")
             applicationIdSuffix = ".recorder"
             matchingFallbacks += "release"
         }

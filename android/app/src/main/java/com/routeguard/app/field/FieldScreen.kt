@@ -15,7 +15,7 @@ import java.util.Locale
 import kotlin.math.ceil
 
 @Composable
-internal fun FieldScreen(allowed: Boolean, grant: () -> Unit, settings: () -> Unit, start: (String?) -> Unit, stop: () -> Unit) {
+internal fun FieldScreen(allowed: Boolean, chooseMode: () -> Unit, grant: () -> Unit, settings: () -> Unit, start: (String?) -> Unit, stop: () -> Unit) {
     val capture = FieldRecorderService.capture
     Surface(Modifier.fillMaxSize()) {
         Column(
@@ -23,7 +23,11 @@ internal fun FieldScreen(allowed: Boolean, grant: () -> Unit, settings: () -> Un
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Column(Modifier.widthIn(max = 560.dp).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text("Drive recorder", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Drive recorder", Modifier.weight(1f), style = MaterialTheme.typography.headlineMedium,
+                        fontWeight = FontWeight.Bold)
+                    if (capture == null && !FieldRecorderService.saving) TextButton(chooseMode) { Text("Change mode") }
+                }
                 Text("Recording only · No protection", color = MaterialTheme.colorScheme.error,
                     style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                 Text("This recorder won’t sound alarms, contact anyone, use the camera or upload your drive. Only passengers should use the phone in motion.")

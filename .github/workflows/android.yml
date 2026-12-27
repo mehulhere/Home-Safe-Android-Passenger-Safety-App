@@ -1,4 +1,4 @@
-name: Publish Home Safe Recorder for Android
+name: Publish HomeSafe – Passenger Safety for Android
 
 on:
   push:
@@ -73,8 +73,9 @@ jobs:
           echo "$tools" >> "$GITHUB_PATH"
           "$tools/aapt" dump badging app-website-unsigned.apk > badging.txt
           grep -F "package: name='com.routeguard.app.recorder' versionCode='$((GITHUB_RUN_NUMBER + 1))' versionName='0.1.$GITHUB_RUN_NUMBER'" badging.txt
-          grep -F "application-label:'Home Safe Recorder'" badging.txt
-          if grep -q '^application-debuggable' badging.txt; then exit 1; fi
+          grep -F "application-label:'HomeSafe – Passenger Safety'" badging.txt
+          grep -F "launchable-activity: name='com.routeguard.app.MainActivity'" badging.txt
+          if grep -Eq '^application-debuggable|android.permission.(CAMERA|FOREGROUND_SERVICE_CAMERA)' badging.txt; then exit 1; fi
       - name: Sign and verify the dedicated recorder certificate
         if: steps.head.outputs.current == 'true'
         env:
@@ -118,4 +119,4 @@ jobs:
           digest=$(sha256sum downloaded.apk | cut -d' ' -f1)
           curl -fsS --retry 3 https://mehulpahuja.dev/home-safe.json | \
             jq -e --arg digest "$digest" --arg sha "$GITHUB_SHA" '.sha256 == $digest and .commit == $sha'
-          echo "Verified [Home Safe Recorder 0.1.$GITHUB_RUN_NUMBER](https://mehulpahuja.dev/home-safe.apk) · SHA-256 `$digest`" >> "$GITHUB_STEP_SUMMARY"
+          echo "Verified [HomeSafe – Passenger Safety 0.1.$GITHUB_RUN_NUMBER](https://mehulpahuja.dev/home-safe.apk) · SHA-256 $digest" >> "$GITHUB_STEP_SUMMARY"

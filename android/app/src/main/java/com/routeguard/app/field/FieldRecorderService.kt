@@ -52,7 +52,7 @@ class FieldRecorderService : Service() {
             finish("Check recording consent, precise location and notification permissions.")
             return START_NOT_STICKY
         }
-        val open = PendingIntent.getActivity(this, 0, Intent(this, FieldTestActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
+        val open = PendingIntent.getActivity(this, 0, Intent(this, FieldTestActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP), PendingIntent.FLAG_IMMUTABLE)
         val stop = PendingIntent.getService(this, 1, Intent(this, FieldRecorderService::class.java).setAction(Stop), PendingIntent.FLAG_IMMUTABLE)
         val notification = NotificationCompat.Builder(this, channel.id).setSmallIcon(R.drawable.ic_home_mark)
             .setContentTitle("Drive recorder · no protection").setContentText("Saving precise location on this phone.")

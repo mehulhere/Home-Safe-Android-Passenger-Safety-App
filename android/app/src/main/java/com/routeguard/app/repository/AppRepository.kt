@@ -1,5 +1,6 @@
 package com.routeguard.app.repository
 
+import com.routeguard.app.BuildConfig
 import com.routeguard.app.data.ActiveTripEntity
 import com.routeguard.app.data.AuthStore
 import com.routeguard.app.data.RouteGuardDao
@@ -29,12 +30,18 @@ class AppRepository(
     private val dao: RouteGuardDao,
     private val api: RouteGuardApi,
     private val authStore: AuthStore,
+    private val localAlertsOnly: Boolean = BuildConfig.LOCAL_ALERTS_ONLY,
 ) {
     private val registrationMutex = Mutex()
     private val tripMutex = Mutex()
     val settings: Flow<SettingsEntity?> = dao.observeSettings()
     val contacts: Flow<List<TrustedContactEntity>> = dao.observeContacts()
     val activeTrip: Flow<ActiveTripEntity?> = dao.observeActiveTrip()
+
+    suspend fun saveLocalSetup(settings: SettingsEntity) {
+        check(localAlertsOnly)
+        dao.saveSettings(settings)
+    }
 
     suspend fun saveSetup(settings: SettingsEntity, contact: TrustedContactEntity) = dao.saveSetup(settings, contact)
 
@@ -55,9 +62,10 @@ class AppRepository(
     suspend fun beginTrip(route: SavedRouteEntity): ActiveTripEntity = tripMutex.withLock {
         check(dao.getActiveTrip() == null) { "A protected trip is already active" }
         val settings = requireNotNull(dao.getSettings()) { "Safety setup is incomplete" }
-        val contacts = dao.getContacts()
-        require(contacts.isNotEmpty()) { "At least one trusted contact is required" }
-        ensureRegistered(settings.passengerName)
+        val contacts = if (localAlertsOnly) emptyList() else dao.getContacts().also {
+            require(it.isNotEmpty()) { "At least one trusted contact is required" }
+            ensureRegistered(settings.passengerName)
+        }
         dao.saveRoute(route)
         val trip = ActiveTripEntity(
             id = UUID.randomUUID().toString(),
@@ -77,6 +85,10 @@ class AppRepository(
             latestSpeedMetresPerSecond = null,
             endedAtEpochMillis = null,
         )
+        if (localAlertsOnly) {
+            dao.saveActiveTrip(trip)
+            return@withLock trip
+        }
         val response = api.createTrip(
             CreateTripRequest(
                 clientTripId = trip.id,
@@ -137,7 +149,7 @@ class AppRepository(
 
     private suspend fun ensureRegistered(displayName: String? = null) = registrationMutex.withLock {
         if (authStore.deviceToken != null) return@withLock
-        val name = displayName ?: dao.getSettings()?.passengerName
+        val name = if (localAlertsOnly) null else displayName ?: dao.getSettings()?.passengerName
         val request = withContext(Dispatchers.IO) {
             RegisterDeviceRequest(authStore.installationId, name, authStore.registrationToken)
         }

@@ -204,7 +204,7 @@ class TripTrackingService : LifecycleService() {
             val dao = container.database.dao()
             dao.markTrackingUnavailable(trip.id)
             val notification = alertController.notification(
-                "Trip tracking unavailable", false, trip.emergencyNumber, trip.id, manualSosActive,
+                "Trip tracking unavailable", false, trip.emergencyNumber, trip.id, manualSosActive, trip.serverTripId != null,
             )
             getSystemService(NotificationManager::class.java).notify(TrackingFailureNotificationId, notification)
         } finally {
@@ -489,6 +489,7 @@ class TripTrackingService : LifecycleService() {
     )
 
     private fun startEvidenceCapture(trip: ActiveTripEntity) {
+        if (trip.serverTripId == null) return
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
             evidenceController.start(trip.id)
         } else {
@@ -515,6 +516,7 @@ class TripTrackingService : LifecycleService() {
 
     private fun sendAutomaticAlert(stage: String) {
         val trip = activeTrip ?: return
+        if (trip.serverTripId == null) return
         val fix = latestFix
         lifecycleScope.launch {
             val savedTrip = statePersistenceMutex.withLock { container.database.dao().getTrip(trip.id) } ?: return@launch
@@ -533,6 +535,7 @@ class TripTrackingService : LifecycleService() {
     }
 
     private suspend fun sendManualAlert(trip: ActiveTripEntity, requestId: String, repeatConfirmed: Boolean) {
+        if (trip.serverTripId == null) return
         val fix = latestFix
         if (!AlertDeliveryWorker.enqueueManualSos(this, trip.id, requestId, repeatConfirmed, fix)) return
         if (manualSosActive) return
@@ -551,6 +554,7 @@ class TripTrackingService : LifecycleService() {
 
     private fun recordEvent(type: String, fix: LocationFix) {
         val trip = activeTrip ?: return
+        if (trip.serverTripId == null) return
         val event = SafetyEventEntity(
             id = UUID.randomUUID().toString(),
             tripId = trip.id,
@@ -600,13 +604,15 @@ class TripTrackingService : LifecycleService() {
             state = buildString {
                 if (gpsHealthMonitor.signalLost) append("GPS signal lost. ")
                 append(stateText)
-                if (state.isIncident && !contacts.eligible) append(" · Automatic messages held")
+                if (trip.serverTripId == null) append(" · SMS unavailable")
+                else if (state.isIncident && !contacts.eligible) append(" · Automatic messages held")
                 if (TripRecording.active) append(if (TripRecording.error == null) " · Recording" else " · Recording issue")
             },
             alarm = state.isIncident,
             emergencyNumber = trip.emergencyNumber,
             tripId = trip.id,
             manualSosActive = manualSosActive,
+            contactAlerts = trip.serverTripId != null,
         )
     }
 

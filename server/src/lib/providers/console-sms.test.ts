@@ -22,6 +22,16 @@ describe("console SMS provider", () => {
     env.SMS_PROVIDER = previous;
   });
 
+  it("never substitutes a fake delivery when SMS is disabled", () => {
+    const previous = env.SMS_PROVIDER;
+    try {
+      env.SMS_PROVIDER = "disabled";
+      expect(() => createSmsProvider()).toThrow("SMS delivery is disabled");
+    } finally {
+      env.SMS_PROVIDER = previous;
+    }
+  });
+
   it("selects Twilio only when explicitly configured", () => {
     const previous = env.SMS_PROVIDER;
     env.SMS_PROVIDER = "twilio";

@@ -12,6 +12,8 @@ import android.os.SystemClock
 import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.compose.BackHandler
+import com.routeguard.app.MainActivity
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.getValue
@@ -34,7 +36,11 @@ class FieldTestActivity : ComponentActivity() {
         enableEdgeToEdge()
         setContent {
             RouteGuardTheme {
-                FieldScreen(allowed, grant = {
+                val recording = FieldRecorderService.capture != null || FieldRecorderService.saving
+                BackHandler {
+                    if (recording) moveTaskToBack(true) else chooseMode()
+                }
+                FieldScreen(allowed, chooseMode = ::chooseMode, grant = {
                     permission.launch(buildList {
                         add(Manifest.permission.ACCESS_FINE_LOCATION)
                         add(Manifest.permission.ACCESS_COARSE_LOCATION)
@@ -47,6 +53,11 @@ class FieldTestActivity : ComponentActivity() {
                 })
             }
         }
+    }
+
+    private fun chooseMode() {
+        if (isTaskRoot) startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP))
+        finish()
     }
 
     override fun onResume() {

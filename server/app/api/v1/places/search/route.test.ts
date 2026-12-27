@@ -2,10 +2,12 @@ import { NextRequest } from "next/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
+  sql: Object.assign(vi.fn(), { array: (values: string[]) => values }),
   auth: vi.fn(),
   enforce: vi.fn(),
-  env: { GOOGLE_MAPS_SERVER_API_KEY: "test-key" },
+  env: { OSRM_URL: "", GOOGLE_MAPS_SERVER_API_KEY: "test-key" },
 }));
+vi.mock("@/src/lib/db", () => ({ sql: mocks.sql }));
 vi.mock("@/src/lib/auth", () => ({ requireDevice: mocks.auth }));
 vi.mock("@/src/lib/rate-limit", () => ({ enforceRateLimit: mocks.enforce }));
 vi.mock("@/src/lib/env", () => ({ env: mocks.env }));
@@ -16,8 +18,33 @@ describe("GET /places/search", () => {
   beforeEach(() => {
     mocks.auth.mockReset().mockResolvedValue({ id: "device" });
     mocks.enforce.mockReset();
+    mocks.sql.mockReset();
     mocks.env.GOOGLE_MAPS_SERVER_API_KEY = "test-key";
+    mocks.env.OSRM_URL = "";
     vi.unstubAllGlobals();
+  });
+
+  it("binds Hindi and English word prefixes and maps local rows to Android places", async () => {
+    mocks.env.OSRM_URL = "http://routing.test";
+    mocks.sql.mockResolvedValue([{
+      osm_id: "n1", display_name: "Example", context: "station", latitude: 1, longitude: 2,
+    }]);
+    const fetch = vi.fn();
+    vi.stubGlobal("fetch", fetch);
+    const query = encodeURIComponent("दिल्ली %_ METRO");
+    const response = await GET(new NextRequest("https://test/api/v1/places/search?q=" + query));
+    expect(mocks.sql.mock.calls[0].slice(1)).toEqual([["% दिल्ली%", "% metro%"], "दिल्ली metro", "दिल्ली metro%"]);
+    expect(await response.json()).toEqual({ places: [{
+      id: "n1", displayName: { text: "Example" }, formattedAddress: "station", location: { latitude: 1, longitude: 2 },
+    }] });
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("rejects wildcard-only local searches before touching the gazetteer", async () => {
+    mocks.env.OSRM_URL = "http://routing.test";
+    const response = await GET(new NextRequest("https://test/api/v1/places/search?q=___"));
+    expect(response.status).toBe(400);
+    expect(mocks.sql).not.toHaveBeenCalled();
   });
 
   it("rejects queries shorter than two characters", async () => {

@@ -6,7 +6,7 @@ const mocks = vi.hoisted(() => ({
   owned: vi.fn(),
   enforce: vi.fn(),
   sql: Object.assign(vi.fn(), { begin: vi.fn() }),
-  env: { APP_BASE_URL: "https://routeguard.test" },
+  env: { SMS_PROVIDER: "console", APP_BASE_URL: "https://routeguard.test" },
 }));
 vi.mock("@/src/lib/auth", () => ({ requireDevice: mocks.auth }));
 vi.mock("@/src/lib/trips", () => ({ requireOwnedTrip: mocks.owned }));
@@ -62,6 +62,16 @@ describe("POST /trips/:tripId/alerts", () => {
     mocks.enforce.mockReset();
     mocks.sql.mockReset().mockResolvedValueOnce([{ ok: true }]);
     mocks.sql.begin.mockImplementation((run) => run(mocks.sql));
+  });
+
+  it("rejects alerts before queuing when delivery is disabled", async () => {
+    mocks.env.SMS_PROVIDER = "disabled";
+    try {
+      expect((await POST(request(body), context())).status).toBe(501);
+      expect(mocks.sql.begin).not.toHaveBeenCalled();
+    } finally {
+      mocks.env.SMS_PROVIDER = "console";
+    }
   });
 
   it("queues an early warning once", async () => {

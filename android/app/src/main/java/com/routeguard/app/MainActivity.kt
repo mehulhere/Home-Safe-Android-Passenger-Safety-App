@@ -9,6 +9,10 @@ import android.os.Bundle
 import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.runtime.SideEffect
+import androidx.core.view.WindowCompat
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.biometric.BiometricManager
@@ -45,21 +49,29 @@ class MainActivity : FragmentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.RESUMED) {
-                viewModel.resumeProtectionOrPlanner(criticalPermissionsGranted)
+                viewModel.resumeProtectionOrPlanner(hasPlannerPermissions = false)
             }
         }
         setContent {
             val settings by viewModel.settings.collectAsStateWithLifecycle()
             val contacts by viewModel.contacts.collectAsStateWithLifecycle()
             val activeTrip by viewModel.activeTrip.collectAsStateWithLifecycle()
+            val tripLoaded by viewModel.tripLoaded.collectAsStateWithLifecycle()
             val planner by viewModel.planner.collectAsStateWithLifecycle()
+            val lightHeader = activeTrip == null && !isSystemInDarkTheme()
+            SideEffect {
+                WindowCompat.getInsetsController(window, window.decorView).isAppearanceLightStatusBars = lightHeader
+            }
             RouteGuardTheme {
                 RouteGuardApp(
                     settings = settings,
                     contacts = contacts,
                     activeTrip = activeTrip,
+                    tripLoaded = tripLoaded,
+                    leavePlanner = viewModel::leavePlanner,
                     planner = planner,
                     suggestedCountry = EmergencyCountryDetector.suggestedCountry(this),
                     hasPermissions = criticalPermissionsGranted,
@@ -98,7 +110,7 @@ class MainActivity : FragmentActivity() {
         permissionLauncher.launch(buildList {
             add(Manifest.permission.ACCESS_FINE_LOCATION)
             add(Manifest.permission.ACCESS_COARSE_LOCATION)
-            add(Manifest.permission.CAMERA)
+            if (!BuildConfig.LOCAL_ALERTS_ONLY) add(Manifest.permission.CAMERA)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) add(Manifest.permission.POST_NOTIFICATIONS)
         }.toTypedArray())
     }
@@ -106,7 +118,7 @@ class MainActivity : FragmentActivity() {
     private fun hasCriticalPermissions(): Boolean {
         val location = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) ==
             android.content.pm.PackageManager.PERMISSION_GRANTED
-        val camera = ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) ==
+        val camera = BuildConfig.LOCAL_ALERTS_ONLY || ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) ==
             android.content.pm.PackageManager.PERMISSION_GRANTED
         val notifications = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
             ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) ==

@@ -6,9 +6,18 @@ import org.junit.Test
 
 class TripStatusTest {
     private val trip = ActiveTripEntity(
-        "trip", null, "route", "Home", 28.52, 77.22, "", "Passenger", "IN", "112",
+        "trip", "server-trip", "route", "Home", 28.52, 77.22, "", "Passenger", "IN", "112",
         "ArmedOnRoute", 0L, 28.5, 77.2, 9.5, null,
     )
+
+    @Test fun localAlarmNeverRecommendsAnUnavailableContactAction() {
+        val alarm = trip.copy(state = "ConfirmedDeviationAlarm")
+        val local = alarm.copy(serverTripId = null).tripStatus()
+        assertThat(local.incident).isTrue()
+        assertThat(local.details.joinToString()).contains("SMS unavailable")
+        assertThat(local.details.joinToString()).doesNotContain("Alert contacts")
+        assertThat(alarm.tripStatus().details.joinToString()).contains("Alert contacts")
+    }
 
     @Test fun speedNeedsAValidFixAndAPlausibleReading() {
         assertThat(trip.tripStatus().speedKmh).isEqualTo(34)

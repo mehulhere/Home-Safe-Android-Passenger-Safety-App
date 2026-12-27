@@ -1,12 +1,18 @@
 # Home Safe low-level design
 
-This document covers the Android app and server. The [iPhone recorder](../ios/README.md) is a separate offline app. The contracts below describe source behavior. Deployment and live provider behavior are unverified.
+This document covers the Android app and server. The [iPhone recorder](../ios/README.md) is a separate offline app. The contracts below describe source behavior. The full configuration below includes optional services unavailable in the public Android build.
 
 [High-level design](HLD.md) · [Project overview](../README.md)
 
+## Website build
+
+One launcher offers Passenger safety and Drive recorder. An unfinished protected trip opens directly. The [website APK](../README.md#android-website-releases) keeps the signed recorder package so its local archive survives updates. The private recorder runs independently with explicit opt-in.
+
+The website variant sets `LOCAL_ALERTS_ONLY`. It registers an installation without a passenger name and uses [self-hosted Delhi NCR planning](../README.md#delhi-ncr-routing). It saves India’s 112 dialer setting without requesting a contact or camera access. A local protected trip has no server trip ID. The service skips incident capture, event uploads and alert dispatch. The screen and notification omit SOS controls. Local alarms, dialer and authenticated stop remain active.
+
 ## Trip initialization and local persistence
 
-[MainActivity](../android/app/src/main/java/com/routeguard/app/MainActivity.kt) and the [Compose entry point](../android/app/src/main/java/com/routeguard/app/ui/RouteGuardApp.kt) show an active trip ahead of setup or permission prompts. Setup saves the passenger and contact together in Room. Planning requires precise location, camera access and notification permission on Android 13+. Starting protection also requires a secure device lock.
+[MainActivity](../android/app/src/main/java/com/routeguard/app/MainActivity.kt) and the [Compose entry point](../android/app/src/main/java/com/routeguard/app/ui/RouteGuardApp.kt) show an active trip ahead of setup or permission prompts. In the full configuration, setup saves the passenger and contact together in Room. Planning requires precise location, camera access and notification permission on Android 13+. Starting protection also requires a secure device lock.
 
 The [view model](../android/app/src/main/java/com/routeguard/app/ui/RouteGuardViewModel.kt) refreshes an origin older than 30 seconds. A change of at least 25 metres triggers recalculation and interrupts a pending start so the passenger can review the route. The [Routes proxy](../server/app/api/v1/routes/route.ts) accepts up to ten via waypoints and requests alternatives only without intermediates. The planner filters out invalid or empty polylines. [Planner policy](../android/app/src/main/java/com/routeguard/app/ui/PlannerPolicy.kt)
 

@@ -286,16 +286,18 @@ private fun TripActions(
             "Call " + trip.emergencyNumber, "Opens your phone’s dialer", Icons.Rounded.Call,
             phone = true, filled = status.urgent, compact = compact, onClick = call,
         )
-        Spacer(Modifier.height(if (compact) 8.dp else 10.dp))
-        TripAction(
-            if (trip.manualSosActive) "New SOS…" else "Alert contacts",
-            when {
-                trip.manualSosActive -> "Confirm before sending again"
-                trip.mapPosition() == null -> "Send SOS · Location may be unavailable"
-                else -> "Send an SOS with a location link"
-            },
-            Icons.Outlined.PeopleAlt, phone = false, filled = !status.urgent, compact = compact, onClick = alert,
-        )
+        if (trip.serverTripId != null) {
+            Spacer(Modifier.height(if (compact) 8.dp else 10.dp))
+            TripAction(
+                if (trip.manualSosActive) "New SOS…" else "Alert contacts",
+                when {
+                    trip.manualSosActive -> "Confirm before sending again"
+                    trip.mapPosition() == null -> "Send SOS · Location may be unavailable"
+                    else -> "Send an SOS with a location link"
+                },
+                Icons.Outlined.PeopleAlt, phone = false, filled = !status.urgent, compact = compact, onClick = alert,
+            )
+        }
         HoldToConfirmButton(stop)
     }
 }

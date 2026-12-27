@@ -1,5 +1,6 @@
 package com.routeguard.app.ui
 
+import com.routeguard.app.BuildConfig
 import android.Manifest
 import android.app.Application
 import android.app.KeyguardManager
@@ -34,6 +35,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -67,14 +69,27 @@ class RouteGuardViewModel(application: Application) : AndroidViewModel(applicati
 
     val settings = repository.settings.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
     val contacts = repository.contacts.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    private val _tripLoaded = MutableStateFlow(false)
+    val tripLoaded = _tripLoaded.asStateFlow()
     val activeTrip: StateFlow<ActiveTripEntity?> = repository.activeTrip
+        .onEach { _tripLoaded.value = true }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
     private val _planner = MutableStateFlow(PlannerState())
     val planner = _planner.asStateFlow()
     private var originJob: Job? = null
     private var routeJob: Job? = null
+    private var searchJob: Job? = null
     private var originMeasuredAtMillis: Long? = null
+
+    fun leavePlanner() {
+        if (_planner.value.startingTrip || _planner.value.savingSetup) return
+        originJob?.cancel()
+        searchJob?.cancel()
+        routeJob?.cancel()
+        originMeasuredAtMillis = null
+        _planner.value = PlannerState()
+    }
 
     fun editSafetySetup() {
         _planner.value = _planner.value.copy(editingSafetySetup = true, setupError = null)
@@ -94,6 +109,14 @@ class RouteGuardViewModel(application: Application) : AndroidViewModel(applicati
         _planner.value = _planner.value.copy(savingSetup = true, setupError = null)
         viewModelScope.launch {
             runCatching {
+                if (BuildConfig.LOCAL_ALERTS_ONLY) {
+                    repository.saveLocalSetup(SettingsEntity(
+                        passengerName = "Passenger", countryCode = "IN",
+                        emergencyNumber = EmergencyNumberResolver.numberFor("IN"),
+                        cancellationCredentialPolicy = "DEVICE_CREDENTIAL",
+                    ))
+                    return@runCatching
+                }
                 val setup = PlannerPolicy.validateSetup(passengerName, countryCode, contactName, contactPhone)
                 repository.saveSetup(
                     SettingsEntity(
@@ -177,7 +200,7 @@ class RouteGuardViewModel(application: Application) : AndroidViewModel(applicati
         val normalizedQuery = query.trim()
         if (normalizedQuery.length < 2) return updateError("Enter at least two characters")
         _planner.value = _planner.value.copy(searching = true, placeResults = emptyList(), error = null)
-        viewModelScope.launch {
+        searchJob = viewModelScope.launch {
             runCatching { repository.searchPlaces(normalizedQuery) }
                 .onSuccess { results ->
                     ensureActive()
@@ -188,7 +211,7 @@ class RouteGuardViewModel(application: Application) : AndroidViewModel(applicati
                 }
                 .onFailure {
                     ensureActive()
-                    updateError(it.message)
+                    updateError(planningError(it))
                 }
             _planner.value = _planner.value.copy(searching = false)
         }
@@ -265,6 +288,7 @@ class RouteGuardViewModel(application: Application) : AndroidViewModel(applicati
 
     fun sendManualAlert(repeatConfirmed: Boolean) {
         val trip = activeTrip.value ?: return
+        if (trip.serverTripId == null) return
         val requestId = UUID.randomUUID().toString()
         try {
             app.startService(
@@ -289,7 +313,7 @@ class RouteGuardViewModel(application: Application) : AndroidViewModel(applicati
             repository.endTrip(tripId)
             app.stopService(Intent(app, TripTrackingService::class.java))
             app.getSystemService(NotificationManager::class.java).cancel(TripTrackingService.TrackingFailureNotificationId)
-            refreshOrigin()
+            leavePlanner()
         }
     }
 
@@ -308,7 +332,7 @@ class RouteGuardViewModel(application: Application) : AndroidViewModel(applicati
                 val validRoutes = routes.filter { route ->
                     runCatching { routePoints(route).isNotEmpty() }.getOrDefault(false)
                 }
-                check(routes.isEmpty() || validRoutes.isNotEmpty()) { "Google returned an invalid route" }
+                check(routes.isEmpty() || validRoutes.isNotEmpty()) { "The route service returned an invalid route" }
                 validRoutes
             }
                 .onSuccess { routes ->
@@ -316,12 +340,12 @@ class RouteGuardViewModel(application: Application) : AndroidViewModel(applicati
                     _planner.value = _planner.value.copy(
                         routes = routes,
                         selectedRouteIndex = 0,
-                        error = if (routes.isEmpty()) "Google did not return a driving route" else null,
+                        error = if (routes.isEmpty()) "No driving route found. Check coverage and try a nearby road." else null,
                     )
                 }
                 .onFailure {
                     ensureActive()
-                    updateError(it.message)
+                    updateError(planningError(it))
                 }
             _planner.value = _planner.value.copy(loadingRoute = false)
         }
@@ -349,6 +373,12 @@ class RouteGuardViewModel(application: Application) : AndroidViewModel(applicati
                 }
                 .addOnFailureListener(continuation::resumeWithException)
         }
+    }
+
+    private fun planningError(error: Throwable): String? = when {
+        !BuildConfig.LOCAL_ALERTS_ONLY -> error.message
+        error is retrofit2.HttpException && error.code() == 429 -> "Too many requests. Please try again later."
+        else -> "Route planning unavailable. Check your connection and try again."
     }
 
     private fun updateError(message: String?) {

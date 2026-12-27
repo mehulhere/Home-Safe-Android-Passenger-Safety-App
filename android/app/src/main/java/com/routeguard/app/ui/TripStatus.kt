@@ -54,7 +54,8 @@ internal fun ActiveTripEntity.tripStatus(): TripStatus {
                 else -> "Waiting for a reliable location"
             })
         }
-        if (incident && !automaticContactEvidence && state != "StoppedAfterAlarm") {
+        if (serverTripId == null) add("Local alarm only. SMS unavailable.")
+        else if (incident && !automaticContactEvidence && state != "StoppedAfterAlarm") {
             add("Automatic messages need stronger GPS evidence. Use Alert contacts for immediate help.")
         }
         if (failedAlerts != 0) add("An alert failed. Call for help if needed.")

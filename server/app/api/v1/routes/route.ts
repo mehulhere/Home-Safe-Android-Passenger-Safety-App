@@ -2,6 +2,8 @@ import type { NextRequest } from "next/server";
 import { z } from "zod";
 import { requireDevice } from "@/src/lib/auth";
 import { requestGoogleMaps } from "@/src/lib/google-maps";
+import { env } from "@/src/lib/env";
+import { localRoutes } from "@/src/lib/local-maps";
 import { handleRouteError, readJson } from "@/src/lib/http";
 import { enforceRateLimit } from "@/src/lib/rate-limit";
 
@@ -23,6 +25,7 @@ export async function POST(request: NextRequest) {
     const device = await requireDevice(request);
     enforceRateLimit("routes:" + device.id, 60, 60 * 1000);
     const body = schema.parse(await readJson(request));
+    if (env.OSRM_URL) return await localRoutes(env.OSRM_URL, body);
     return await requestGoogleMaps("Routes", {
       origin: waypoint(body.origin),
       destination: waypoint(body.destination),

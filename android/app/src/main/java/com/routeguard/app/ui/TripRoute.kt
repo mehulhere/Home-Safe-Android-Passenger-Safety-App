@@ -116,6 +116,17 @@ internal fun rememberStreetMapState(): StreetMapState {
 }
 
 @Composable
+internal fun OsmAttribution(modifier: Modifier) {
+    val uriHandler = androidx.compose.ui.platform.LocalUriHandler.current
+    TextButton(
+        onClick = { uriHandler.openUri("https://www.openstreetmap.org/copyright") },
+        modifier = modifier.background(MaterialTheme.colorScheme.surface),
+    ) {
+        Text("© OpenStreetMap contributors", style = MaterialTheme.typography.labelSmall)
+    }
+}
+
+@Composable
 internal fun MapStatusBadge(state: StreetMapState, modifier: Modifier) {
     val badge = modifier.padding(12.dp).background(SignalInk, CircleShape)
     if (state.canRetry) {
@@ -161,6 +172,7 @@ internal fun BoxScope.TripRoute(trip: ActiveTripEntity, alarm: Boolean) {
     }
     if (!streets.ready) {
         SavedRoute(route, trace, marker)
+        if (BuildConfig.LOCAL_ALERTS_ONLY) OsmAttribution(Modifier.align(Alignment.BottomStart))
         val separate = trace.deviation.size > 1 && LocalDensity.current.fontScale > 1.25f
         MapStatusBadge(streets, Modifier.align(if (separate) Alignment.BottomEnd else Alignment.TopEnd))
     }

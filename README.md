@@ -1,10 +1,17 @@
 # Home Safe
 
-Home Safe is an Android passenger safety app. Pick the route you expect the driver to follow before the trip. The phone checks your location against that route, asks the driver to stop after a confirmed deviation and alerts trusted contacts if it cannot confirm a stop.
+The [Android download](https://mehulpahuja.dev/home-safe.apk) opens with two modes. An active protected trip takes priority over the chooser.
+
+| Mode | What happens | Network use |
+| --- | --- | --- |
+| **Passenger safety** | Choose a driving route in Delhi NCR. The phone monitors GPS, sounds a local alarm for a sustained deviation and can open the 112 dialer. You place the call. | Search and planning send an installation identifier, query and route endpoints to mehulpahuja.dev. Monitoring runs on the phone. |
+| **Drive recorder** | Opt in to save GPS and optional motion data for review or export. No alarms or contact alerts. | Recording works offline. |
+
+**The public APK cannot send SMS, share location with contacts or capture incident photos.** The full configuration described below supports those features with a separate backend setup. The public route preview shows the path without a street basemap. Verify your destination before starting. A device screen lock is required to end protection.
 
 The separate [iPhone drive recorder](ios/README.md) captures offline GPS and motion data for analysis. It does not provide protection or send alerts.
 
-## What happens during an incident
+## What happens during an incident in the full configuration
 
 1. **Check the route.** A Kotlin foreground service compares GPS readings with the selected route. It adjusts the allowed distance for GPS accuracy and rejects stale readings and implausible jumps. A single bad reading cannot trigger an alarm.
 2. **Ask the driver to stop.** After a sustained deviation, the phone sounds an alarm, vibrates and speaks a stop request. It checks for a stop using speed or changes in position.
@@ -17,7 +24,7 @@ The separate [iPhone drive recorder](ios/README.md) captures offline GPS and mot
 
 ## Using the app
 
-To collect a normal drive without protection, choose **Record a drive · No alerts** on the setup, permissions or route screen. You can skip contact setup. For protection, follow the steps below.
+Choose **Drive recorder** for a normal drive. Use **Change mode** when idle. In the website build, choose **Passenger safety**, save the safety settings, allow precise location and notifications, then search for a destination. The following steps apply to the full configuration.
 
 1. Enter the passenger's name, choose India (`112`) or the United States (`911`), and add a trusted contact with an international phone number such as `+919876543210`.
 2. Grant precise location, camera, and notification permissions. Camera permission is requested during setup; capture starts only after confirmed deviation.
@@ -67,8 +74,8 @@ After a gap, a distant or unusually fast jump may need a second consistent fix b
 
 Both modes start with recording off. Enable each once to save every subsequent trip in that mode until you turn it off. Recording starts with a trip and uses private, backup-excluded storage. Disabling future recording keeps past trips.
 
-- **Protected trips.** Open **Optional trip recording** in setup or **Safety settings**. Normal safety functions and incident sharing continue. The recorder uses the same location callbacks as tracking. The live detector uses motion and satellite signals in memory whether or not recording is enabled. Saving those extra signals requires separate shadow consent.
-- **Drive recorder.** Choose **Record a drive · No alerts**, enable **Allow trip recording**, grant precise location and notification permissions, then select **Start drive**. A foreground notification lets you stop while the phone is locked. Each session ends after at most eight hours. The recorder provides **no protection**. It never dispatches detector effects, starts camera capture or uploads a trip. Existing protected work stays independent.
+- **Protected trips.** Open **Optional trip recording** in setup or **Safety settings**. Monitoring continues. Incident sharing requires the full configuration. The recorder uses the same location callbacks as tracking. The live detector uses motion and satellite signals in memory whether or not recording is enabled. Saving those extra signals requires separate shadow consent.
+- **Drive recorder.** Choose **Drive recorder**, enable **Allow trip recording**, grant precise location and notification permissions, then select **Start drive**. A foreground notification lets you stop while the phone is locked. Each session ends after at most eight hours. The recorder provides **no protection**. It never dispatches detector effects, starts camera capture or uploads a trip. Existing protected work stays independent.
 
 | Mode | What the phone requests | Useful for |
 | --- | --- | --- |
@@ -217,7 +224,8 @@ Supported variables are listed in [`server/.env.example`](server/.env.example) a
 | `DATABASE_POOL_MAX` | Maximum connections per Node process; default `20`. |
 | `DEVICE_TOKEN_PEPPER` | Secret used when hashing device tokens. Replace the development value with at least 32 random characters. |
 | `GOOGLE_MAPS_SERVER_API_KEY` | Places and Routes key. Missing configuration returns HTTP 503 for those endpoints. |
-| `SMS_PROVIDER` | `console` (default) or `twilio`. Console mode writes phone numbers and message bodies to worker logs. |
+| `OSRM_URL` | Internal OSRM endpoint. When set, routes use OSRM and search uses the imported `local_places` table. See [Delhi NCR routing](#delhi-ncr-routing). |
+| `SMS_PROVIDER` | `disabled` by default in production, `console` otherwise, or `twilio` for a configured sender. Console logs phone numbers and message bodies. Use fictional data only. |
 | `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_FROM_NUMBER` | Credentials and sender used when Twilio is selected. |
 | `S3_ENDPOINT`, `S3_REGION`, `S3_BUCKET` | Object-storage endpoint, region, and existing private bucket. |
 | `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` | Storage credentials held by the backend. |
@@ -313,11 +321,36 @@ Run debug lint and release packaging in separate invocations to avoid the observ
 
 The regular release variant is unsigned. The website build uses a separate identity and signing process.
 
+### Delhi NCR routing
+
+The website variant connects to `https://mehulpahuja.dev/api/v1/`. Its reverse proxy allows only health, installation registration, place search and driving routes. Keep PostgreSQL and OSRM on loopback, disable query logging and use `SMS_PROVIDER=disabled`. The SMS worker, incident pages and object storage are outside this deployment. The health check covers the database. Test a search and route separately after a map refresh.
+
+Map data © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright), licensed under ODbL 1.0. The [place extraction script](server/scripts/places.py) and the following recipe describe how to reproduce the regional data from the [northern](https://download.geofabrik.de/asia/india/northern-zone/northern-zone-261226.osm.pbf) and [central](https://download.geofabrik.de/asia/india/central-zone/central-zone-261226.osm.pbf) Geofabrik extracts dated 26 December 2026. Use Osmium CLI, Python with osmium 4.4.0 and OSRM 26.11.0 with the standard car profile. Run from the repository root in a clean workspace with the two downloads. Keep generated map files outside Git.
+
+```sh
+for region in northern central; do
+  osmium extract -s complete_ways --set-bounds -b 76.75,28.20,77.80,29.00 "$region-zone-261226.osm.pbf" -o "$region-local.osm.pbf"
+done
+osmium merge northern-local.osm.pbf central-local.osm.pbf -o ncr.osm.pbf
+osmium check-refs ncr.osm.pbf
+python3 server/scripts/places.py ncr.osm.pbf > places.tsv
+osrm-extract -p /opt/car.lua ncr.osm.pbf
+osrm-partition ncr.osrm
+osrm-customize ncr.osrm
+osrm-routed --algorithm mld --ip 127.0.0.1 --port 5087 --verbosity NONE ncr.osrm
+```
+
+With OSRM running, execute `python3 server/scripts/route_places.py places.tsv > road-places.tsv` in a second shell. This adds nearby city names, alternative spellings and marked road points for campuses and other large destinations. These road points are approximate. They do not establish which gate is accessible. After migration 004, import into an empty table from psql with the following command. Set `OSRM_URL=http://127.0.0.1:5087` in the server environment. Search results for large areas can represent their centers. The router rejects points too far from a road.
+
+```sql
+\copy local_places FROM 'road-places.tsv' WITH (FORMAT csv, DELIMITER E'\t', QUOTE E'\x01', FORCE_NOT_NULL (context))
+```
+
 ### Android website releases
 
 Every push to `main` starts [the Android workflow](.github/workflows/android.yml). A manual run on `main` can also issue a new build. Run N produces version `0.1.N` and Android version code N + 1. Retrying a run keeps the number. Failed runs can leave gaps. Keep the workflow filename stable so GitHub retains the counter.
 
-The [website APK](https://mehulpahuja.dev/home-safe.apk) installs as **Home Safe Recorder** (`com.routeguard.app.recorder`). The old test app (`com.routeguard.app`) keeps its own recordings. Export them before uninstalling it. Download and open the new APK to update the recorder. Website publication does not install it on phones. Choose **Record a drive · No alerts** for offline recording. No production backend credentials are bundled.
+The [website APK](https://mehulpahuja.dev/home-safe.apk) installs as **HomeSafe – Passenger Safety** (`com.routeguard.app.recorder`). The old test app (`com.routeguard.app`) keeps its own recordings. Export them before uninstalling it. Download and open the new APK to update the existing signed recorder in place. Website publication does not install it on phones. Choose **Drive recorder** for offline recording. No production backend credentials are bundled.
 
 A clean runner runs unit tests and lint, then packages the unsigned website variant. To reproduce the package locally, run `./gradlew -PwebsiteRun=1 :app:assembleWebsite` from `android/`. A separate job checks the package, version and label, signs it and verifies its pinned certificate. The `home-safe-android` GitHub environment accepts the `main` branch only. It holds `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `APK_UPLOAD_KEY`, `APK_KNOWN_HOSTS` and `APK_TARGET`. Keep a private backup of the signing key. Losing it prevents in-place updates.
 

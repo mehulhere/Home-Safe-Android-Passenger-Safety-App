@@ -1,6 +1,6 @@
 # Home Safe high-level design
 
-This document covers the Android app and server. The [iPhone recorder](../ios/README.md) is a separate offline app. Deployment and live provider behavior are unverified.
+This document covers the Android app and server. The [iPhone recorder](../ios/README.md) is a separate offline app. The full configuration below includes optional services unavailable in the public Android build.
 
 [Project overview](../README.md) · [Low-level design](LLD.md)
 
@@ -9,6 +9,12 @@ Home Safe protects an Android passenger who has selected the driving route they 
 On protected trips, a separate [live sensor check](../android/app/src/main/java/com/routeguard/app/field/LiveFusion.kt) can confirm an additional alarm from simultaneous satellite and motion-model evidence. It runs on-device in memory. It cannot veto the original GPS detector. A separate [sparse GPS history](../android/app/src/main/java/com/routeguard/app/core/IndependentGps.kt) also evaluates trusted callbacks during dense sampling. Every alarm source shares incident persistence, the alarm clock, stop detection and the contact evidence policy. A [120-second observer](../android/app/src/main/java/com/routeguard/app/field/ParallelReview.kt) can report an alternative outcome in the opt-in archive. It has no connection to the alarm controls.
 
 Protected trips and the in-app drive recorder each have a separate, persistent recording opt-in. Each saves trips locally for passenger review, labeling and explicit export. The offline replay runs without dispatching any safety effects. Each mode also offers separate opt-in sensor collection and on-device shadow scoring. A bounded queue carries sensor samples to the recording writer. Shadow outcomes stay in the local recording archive. The production alarm, contact policy, manual SOS and backend never consume them. The silent recorder provides no protection. [Recording instructions](../README.md#optional-local-trip-recording)
+
+## Website build
+
+One launcher offers Passenger safety and Drive recorder. An unfinished protected trip opens directly. The [website APK](../README.md#android-website-releases) keeps the signed recorder package so its local archive survives updates. The private recorder runs independently with explicit opt-in.
+
+The website variant sets `LOCAL_ALERTS_ONLY`. It registers an installation without a passenger name and uses [self-hosted Delhi NCR planning](../README.md#delhi-ncr-routing). It saves India’s 112 dialer setting without requesting a contact or camera access. A local protected trip has no server trip ID. The service skips incident capture, event uploads and alert dispatch. The screen and notification omit SOS controls. Local alarms, dialer and authenticated stop remain active.
 
 ## System architecture
 
@@ -87,4 +93,4 @@ The [Android state tests](../android/app/src/test/java/com/routeguard/app/core/S
 
 ## Offline validation
 
-The [replay harness](../android/simulation/README.md) and the [drive recorder](../android/app/src/main/java/com/routeguard/app/field/FieldTrace.kt) run the same detector without dispatching its effects. The recorder uses a private process and backup-excluded files. The release app opens a non-exported activity through an explicit intent. Only debug builds have a second launcher. Its process initializer skips the main trip repository and upload recovery. The normal app retains independent responsibility for existing protection and queued work.
+The [replay harness](../android/simulation/README.md) and the [drive recorder](../android/app/src/main/java/com/routeguard/app/field/FieldTrace.kt) run the same detector without dispatching its effects. The recorder uses a private process and backup-excluded files. The release app opens a non-exported activity through an explicit intent. Debug and website builds use the same chooser. Its process initializer skips the main trip repository and upload recovery. The normal app retains independent responsibility for existing protection and queued work.

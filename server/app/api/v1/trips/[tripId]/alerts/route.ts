@@ -4,7 +4,7 @@ import { z } from "zod";
 import { requireDevice } from "@/src/lib/auth";
 import { sql } from "@/src/lib/db";
 import { env } from "@/src/lib/env";
-import { AuthError, handleRouteError, readJson } from "@/src/lib/http";
+import { AuthError, handleRouteError, jsonError, readJson } from "@/src/lib/http";
 import { earlyWarningMessage, emergencyMessage } from "@/src/lib/messages";
 import { requireOwnedTrip } from "@/src/lib/trips";
 import { enforceRateLimit } from "@/src/lib/rate-limit";
@@ -48,6 +48,7 @@ export async function POST(request: NextRequest, context: { params: Promise<{ tr
     const device = await requireDevice(request);
     const { tripId } = await context.params;
     const trip = await requireOwnedTrip(tripId, device.id);
+    if (env.SMS_PROVIDER === "disabled") return jsonError("Contact alerts are unavailable", 501);
     const body = schema.parse(await readJson(request));
     // A delayed phone request may carry a fix older than the last heartbeat.
     const cutoff = Date.now() + 120_000;

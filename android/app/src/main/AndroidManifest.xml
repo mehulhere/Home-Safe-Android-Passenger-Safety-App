@@ -50,9 +50,8 @@
             android:name=".field.FieldTestActivity"
             android:exported="false"
             android:label="Home Safe drive recorder"
-            android:launchMode="singleTask"
-            android:process=":field"
-            android:taskAffinity="${applicationId}.field" />
+            android:launchMode="singleTop"
+            android:process=":field" />
 
         <service
             android:name=".tracking.TripTrackingService"
