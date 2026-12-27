@@ -12,7 +12,15 @@ The iOS 17+ app uses UIKit. Choose **Passenger safety** or **Drive recorder** at
 
 Planning uses HTTPS for registration, search and routes. The server retains a random installation identifier and token hash. The credential stays in the device Keychain. Search text and route endpoints are processed for the request. Monitoring and recordings never stream to the server. The app keeps an active route in backup-excluded Application Support for recovery and removes it after authenticated stop.
 
-[HSRouteDetector](HomeSafe/HSRouteDetector.c) implements GPS corridor, progressive departure, reverse and parallel travel, sparse sampling, stop checks and GPS gaps. This port lacks Android’s separate satellite and motion fusion. High-fidelity motion samples support offline analysis. Android simulation metrics do not establish iPhone accuracy.
+[HSRouteDetector](HomeSafe/HSRouteDetector.c) implements GPS corridor, progressive departure, reverse and parallel travel, sparse sampling, stop checks and GPS gaps. Only this GPS path controls alarms. Android simulation metrics do not establish iPhone accuracy.
+
+### Motion check
+
+On protected trips, [the observer](HomeSafe/HSMotionCheck.c) compares changes in travel direction with rotation about gravity. Rapid phone handling, poor location quality and gaps interrupt the comparison. The [Android motion model](HomeSafe/HSMotionModel.c) needs 21 regular fixes with motion coverage. “Motion supports a possible detour” means rotation, the model, sustained lateral movement and integrated speed and course agreed. A missing confirmation gives no assurance the route is safe. This check never triggers or cancels an alarm.
+
+Core Location does not supply Android’s raw satellite measurements. Its speed, course and coordinates may drift together. Compass heading can follow the passenger’s hand and pressure can change for reasons unrelated to driving. Both remain optional recording channels.
+
+The observer runs in memory without saving motion unless **Record protected trips** and **High fidelity** are both on. Stopping the recording leaves the observer running. Drive recorder mode has no planned route and performs no detour checks.
 
 ## Run from Linux
 
@@ -55,7 +63,10 @@ Each ZIP directory has a drive ID, `meta.json`, `fixes.ndjson`, `markers.ndjson`
 | Location | Best navigation accuracy, no distance filter. Coordinates, accuracy, speed, course and altitude when available |
 | Accelerometer and gyroscope | 50 Hz requested. Acceleration converted to m/s² with gravity sign aligned to Android, rotation rate in rad/s |
 | Gravity and rotation | 25 Hz requested. Gravity in m/s² and Core Motion quaternion x, y, z, w in its native reference frame |
+| Protected high fidelity only | `deviceMotion` contains calibrated angular rate (x, y, z in rad/s) and user acceleration (x, y, z in g) at the same time as gravity. `motionReview` records the advisory outcome for each accepted fix. |
 | Magnetic field | 10 Hz requested in µT |
 | Heading and pressure | Available compass headings with accuracy in degrees and pressure in hPa |
+
+The `motionReview` values are interval covered, handling flag, sustained offset, displacement agreement, valid model, turn agreement, raw model margin, unmatched turn, drift rejection, advisory confirmation, interval yaw in radians, signed lateral metres, remaining metres and projection ambiguity. Ignore yaw without coverage and model fields without a valid score. The margin is uncalibrated. A zero placeholder for an unavailable measurement is not evidence.
 
 Actual rates depend on hardware and system scheduling. The extra log is capped at 256 MiB. This target does not record raw GNSS carrier phase, Doppler or navigation messages. The inspector flags missing satellite pairs. The Linux simulator supplies a stationary motion model, so route playback cannot validate real vehicle and passenger movement.

@@ -59,6 +59,10 @@ class Protection(unittest.TestCase):
         log = self.launch("biometry enrolled on; wait 1; dump; home; " + detour +
                           "; activate; wait .6; dump; location none; wait 11; dump")
         self.assertIn("On route", log)
+        self.assertIn("id=motion-check", log)
+        self.assertIn("Motion check paused", log)
+        self.assertNotIn("Motion unavailable", log)
+        self.assertNotIn("Motion supports a possible detour", log)
         self.assertIn("Off route", log)
         self.assertIn("Route checks paused until GPS returns", log)
         self.assertTrue(json.loads(self.active.read_text())["alarm"])

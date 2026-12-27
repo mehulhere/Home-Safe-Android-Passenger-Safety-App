@@ -23,5 +23,5 @@
   <key>NSFaceIDUsageDescription</key>
   <string>Confirm it is you before ending a protected trip.</string>
   <key>NSMotionUsageDescription</key>
-  <string>High fidelity records phone movements and changes in air pressure alongside your route to study GPS drift.</string>
+  <string>On protected trips, compare phone movement with GPS turns on this iPhone. High fidelity also saves motion and pressure for your review.</string>
 </dict></plist>

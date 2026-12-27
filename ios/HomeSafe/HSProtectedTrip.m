@@ -1,5 +1,7 @@
 #import "HSProtectedTrip.h"
 #import "HSDrive.h"
+#import "HSMotionCheck.h"
+#import <CoreMotion/CoreMotion.h>
 #import <UIKit/UIKit.h>
 #import <UserNotifications/UserNotifications.h>
 #import <AudioToolbox/AudioToolbox.h>
@@ -21,6 +23,12 @@ static NSString *const gapID = @"home-safe-gps";
 @implementation HSProtectedTrip {
     HSRouteDetector *_detector;
     HSDrive *_drive;
+    CMMotionManager *_motion;
+    NSOperationQueue *_motionQueue;
+    HSMotionModel *_model;
+    HSMotionCheck *_check;
+    HSMotionReading _reading;
+    double _motionFixTime;
     double _lastAlert, _lastCheckpoint, _lastEpoch, _lastFixTime;
     BOOL _ended;
     NSArray *_coordinates;
@@ -45,6 +53,11 @@ static NSString *const gapID = @"home-safe-gps";
     _detector = HSDetectorCreate(line,points.count);
     free(line);
     if (!_detector) return nil;
+    _motion = [CMMotionManager new];
+    NSString *path = [NSBundle.mainBundle pathForResource:@"witness" ofType:@"bin"];
+    NSData *weights = path ? [NSData dataWithContentsOfFile:path] : nil;
+    _model = HSModelCreate(weights.bytes,weights.length);
+    _check = HSCheckCreate(_model);
     _coordinates = saved;
     _destination = [name copy]; _points = [points copy];
     _lastAlert = -100;
@@ -52,7 +65,42 @@ static NSString *const gapID = @"home-safe-gps";
     return self;
 }
 
-- (void)dealloc { if (_detector) HSDetectorDestroy(_detector); }
+- (void)dealloc {
+    [_motion stopDeviceMotionUpdates];
+    HSCheckDestroy(_check);
+    HSModelDestroy(_model);
+    HSDetectorDestroy(_detector);
+}
+
+- (void)startMotion {
+    if (!_motion.deviceMotionAvailable || (!_check && !_drive.highFidelity)) return;
+    _motionQueue = [NSOperationQueue new];
+    _motionQueue.maxConcurrentOperationCount = 1;
+    _motion.deviceMotionUpdateInterval = .04;
+    __weak HSProtectedTrip *owner = self;
+    __weak HSDrive *recorder = _drive.highFidelity ? _drive : nil;
+    [_motion startDeviceMotionUpdatesToQueue:_motionQueue withHandler:^(CMDeviceMotion *data, NSError *error) {
+        HSProtectedTrip *trip = owner;
+        if (!trip || !data) return;
+        CMRotationRate r = data.rotationRate;
+        CMAcceleration g = data.gravity, a = data.userAcceleration;
+        @synchronized (trip) {
+            HSCheckMotion(trip->_check,data.timestamp,(HSVector){g.x,g.y,g.z},
+                          (HSVector){r.x,r.y,r.z},(HSVector){a.x,a.y,a.z});
+        }
+        [recorder addDeviceMotion:data];
+    }];
+}
+
+- (NSString *)motionSummary {
+    if (!_check || !_motion.deviceMotionAvailable) return @"Motion unavailable · GPS only";
+    if (!_position || clockNow()-_motionFixTime > 3) return @"Motion check waiting for GPS";
+    if (_reading.handling) return @"Phone moved · motion check paused";
+    if (!_reading.covered) return @"Waiting for steady motion and GPS";
+    if (!_reading.model.valid) return @"Checking motion · gathering samples";
+    if (_reading.confirmed) return @"Motion supports a possible detour";
+    return @"Motion check active · no confirmation";
+}
 
 - (BOOL)persist {
     NSString *path = sessionPath();
@@ -89,12 +137,13 @@ static NSString *const gapID = @"home-safe-gps";
         HSDetectorRestoreAlarm(trip->_detector,clockNow(),fmin(25,elapsed),[state[@"stopped"] boolValue]);
         [trip tick];
     }
+    [trip startMotion];
     return trip;
 }
 
 - (BOOL)armRecording:(BOOL)record highFidelity:(BOOL)high {
     if (record) {
-        _drive = [[HSDrive alloc] initHighFidelity:high reference:nil];
+        _drive = [[HSDrive alloc] initProtectedHighFidelity:high manager:_motion];
         if (![_drive markProtectedTrip]) {
             [_drive finishInterrupted:YES]; _drive = nil;
             _warning = @"Recording failed. Route monitoring is still active.";
@@ -104,6 +153,7 @@ static NSString *const gapID = @"home-safe-gps";
         [_drive finishInterrupted:YES]; _drive = nil;
         return NO;
     }
+    [self startMotion];
     return YES;
 }
 
@@ -128,7 +178,20 @@ static NSString *const gapID = @"home-safe-gps";
     HSObservation next = HSDetectorUpdateReceived(_detector,(HSPoint){fix.coordinate.latitude,fix.coordinate.longitude},
         fix.horizontalAccuracy,fix.speed,fix.course,now-fmax(0,age),now);
     if (next.accepted) { _position = fix; _lastFixTime = now-fmax(0,age); }
+    // Apply all GPS effects before consulting the read-only motion observer.
     [self apply:next];
+    _motionFixTime = now-fmax(0,age);
+    @synchronized (self) {
+        _reading = HSCheckLocation(_check,next,(HSPoint){fix.coordinate.latitude,fix.coordinate.longitude},
+            _motionFixTime,now,fix.horizontalAccuracy,fix.speed,fix.speedAccuracy,fix.course,fix.courseAccuracy);
+    }
+    if (_drive.highFidelity && next.accepted && _check) {
+        HSMotionResult m = _reading.model;
+        [_drive addMotionReview:@[@(_reading.covered), @(_reading.handling), @(_reading.supported),
+            @(_reading.consistent), @(m.valid), @(m.match), @(m.margin), @(m.quiet), @(m.reject),
+            @(_reading.confirmed), @(_reading.covered ? _reading.yaw : 0), @(next.lateral),
+            @(next.remaining), @(next.ambiguous)] at:_motionFixTime];
+    }
 }
 
 - (void)tick {
@@ -201,6 +264,8 @@ static NSString *const gapID = @"home-safe-gps";
 - (BOOL)end {
     if ([HSProtectedTrip pending] && ![NSFileManager.defaultManager removeItemAtPath:sessionPath() error:NULL]) return NO;
     _ended = YES;
+    [_motion stopDeviceMotionUpdates];
+    [_motionQueue cancelAllOperations];
     [self quiet];
     [UNUserNotificationCenter.currentNotificationCenter removeDeliveredNotificationsWithIdentifiers:@[gapID]];
     if (_drive && ![_drive finishInterrupted:NO]) _warning = @"Could not finish saving your recording.";

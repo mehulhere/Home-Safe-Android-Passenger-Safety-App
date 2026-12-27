@@ -469,7 +469,11 @@ HSObservation HSDetectorUpdateReceived(HSRouteDetector *d, HSPoint point, double
         d->alarmStart = received;
     }
     remember(&d->live, f, proj);
-    return snapshot(d, true);
+    HSObservation result = snapshot(d, true);
+    result.lateral = proj.lateral;
+    result.remaining = d->route[d->count-1].cumulative - proj.along;
+    result.ambiguous = proj.ambiguous;
+    return result;
 }
 
 HSObservation HSDetectorUpdate(HSRouteDetector *d, HSPoint point, double accuracy,

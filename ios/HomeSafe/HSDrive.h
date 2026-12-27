@@ -1,7 +1,8 @@
 #import <UIKit/UIKit.h>
 #import <CoreLocation/CoreLocation.h>
 
-// All public methods are called on the main thread. A drive owns its sensor subscriptions.
+@class CMMotionManager, CMDeviceMotion;
+// Calls on the main thread except for recording device-motion samples.
 @interface HSDrive : NSObject
 @property (nonatomic, readonly) NSString *identifier;
 @property (nonatomic, readonly) NSUInteger fixes, markers;
@@ -10,6 +11,10 @@
 @property (atomic, readonly) BOOL failed;
 @property (nonatomic, readonly) NSUInteger sensorCount;
 - (instancetype)initHighFidelity:(BOOL)high reference:(NSString *)reference;
+// Protected monitoring owns device motion even after recording is switched off.
+- (instancetype)initProtectedHighFidelity:(BOOL)high manager:(CMMotionManager *)manager;
+- (void)addDeviceMotion:(CMDeviceMotion *)motion;
+- (void)addMotionReview:(NSArray<NSNumber *> *)values at:(double)time;
 - (BOOL)markProtectedTrip;
 - (void)addLocation:(CLLocation *)location;
 - (void)addHeading:(CLHeading *)heading;

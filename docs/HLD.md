@@ -12,7 +12,7 @@ Protected trips and the in-app drive recorder each have a separate, persistent r
 
 ## iPhone TestFlight build
 
-[HomeSafe for iPhone](../ios/README.md) shares installation registration, place search and car routing with the website APK. Both clients use local alarms and user-confirmed emergency calling. Neither sends SMS or captures photos in this configuration. The native iPhone detector uses Core Location GPS evidence. The separate Android satellite and motion paths are unavailable. Recording motion is optional and independent of alerting.
+[HomeSafe for iPhone](../ios/README.md) shares installation registration, place search and car routing with the website APK. Both clients use local alarms and user-confirmed emergency calling. Neither sends SMS or captures photos in this configuration. The iPhone detector uses Core Location for alarms. A separate on-device motion check uses the same model weights as Android. Core Location speed and course can share position errors, so this advisory check has no authority over incidents. Only high-fidelity protected recordings save its results.
 
 ## Website build
 
