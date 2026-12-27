@@ -41,7 +41,7 @@ jobs:
           retention-days: 1
 
   testflight:
-    name: Sign and upload Home Safe to TestFlight
+    name: Sign Home Safe and verify the App Store export
     needs: iphone
     if: github.ref == 'refs/heads/codex/ios' && (vars.HOME_SAFE_TESTFLIGHT == 'enabled' || vars.HOME_SAFE_TESTFLIGHT == 'verify')
     runs-on: macos-26
@@ -78,11 +78,7 @@ jobs:
           security list-keychains -d user -s "$keychain" "$HOME/Library/Keychains/login.keychain-db"
           security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$keychain" >/dev/null
           security find-identity -v -p codesigning "$keychain" | grep -q 'Apple Distribution:'
-          if [[ "${{ vars.HOME_SAFE_TESTFLIGHT }}" = verify ]]; then
-            echo "Distribution identity verified. TestFlight upload is not enabled." >> "$GITHUB_STEP_SUMMARY"
-          fi
       - name: Get the Home Safe App Store profile
-        if: vars.HOME_SAFE_TESTFLIGHT == 'enabled'
         env:
           KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
           ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
@@ -122,7 +118,6 @@ jobs:
           pathlib.Path("export.plist").write_bytes(plistlib.dumps(export))
           PY
       - name: Archive and verify the signed device app
-        if: vars.HOME_SAFE_TESTFLIGHT == 'enabled'
         run: |
           set -euo pipefail
           team=$(plutil -extract teamID raw "$RUNNER_TEMP/export.plist")
@@ -142,6 +137,7 @@ jobs:
           test "$(plutil -extract CFBundleVersion raw "$app/Info.plist")" = "$GITHUB_RUN_NUMBER"
           codesign -d --entitlements :- "$app" > signed.plist 2>/dev/null
           test "$(plutil -extract application-identifier raw signed.plist)" = "$team.$BUNDLE_ID"
+          echo "Verified App Store signature for Home Safe build $GITHUB_RUN_NUMBER." >> "$GITHUB_STEP_SUMMARY"
       - name: Upload to TestFlight without external distribution
         if: vars.HOME_SAFE_TESTFLIGHT == 'enabled'
         run: |
