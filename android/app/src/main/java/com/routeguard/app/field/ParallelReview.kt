@@ -24,6 +24,7 @@ internal class ParallelReview(
         val time: Long, val lateral: Double, val along: Double, val heading: Double,
         val transverse: Double, val yaw: Double, val accuracy: Double, val point: GeoPoint,
         var sat: Double = Double.NaN,
+        var satelliteTime: Long? = null,
     ) {
         fun features() = doubleArrayOf(lateral, transverse, yaw, accuracy, sat)
     }
@@ -49,12 +50,13 @@ internal class ParallelReview(
     private fun advance(row: Row): Boolean {
         val v = velocities.minByOrNull { abs(it.elapsedMs - row.time) } ?: return false
         if (abs(v.elapsedMs - row.time) > 550 || v.elapsedMs <= (previous?.elapsedMs ?: -1L)) return false
+        row.satelliteTime = v.elapsedMs
         row.sat = cos(row.heading) * v.northMps - sin(row.heading) * v.eastMps
         val prior = previous
         if (prior == null) {
-            if (row.time - checkNotNull(start) > 10_000 || abs(row.lateral) > 6 || row.accuracy > 10) return false
+            if (row.time - checkNotNull(start) > 10_000 || row.accuracy > 10) return false
             val p = index.nearest(row.point, row.accuracy)
-            if (p.ambiguous) return false
+            if (p.ambiguous || p.distance > 6) return false
             val a = route[p.segment]
             val b = route[p.segment + 1]
             anchor = GeoPoint(a.latitude + (b.latitude-a.latitude)*p.fraction,
@@ -125,10 +127,13 @@ internal class ParallelReview(
         if (abs(row.lateral) >= 30 || abs(row.lateral) >= abs(active.lateral)+8 ||
             row.lateral * sign(active.lateral) < -8 || (!checked && abs(row.lateral-active.lateral) >= 8))
             return complete(t, "keep", "changed_position")
-        onRoute = if (abs(row.lateral) <= 8) onRoute + 1 else 0
-        if (!checked && elapsed >= 9_500 && rows.size >= 11 && rows[rows.lastIndex-10] === active) {
-            if (!fresh(rows.takeLast(11))) return complete(t, "keep", "fresh_evidence")
-            checked = true
+        onRoute = if (p.distance <= 8) onRoute + 1 else 0
+        if (!checked && elapsed >= 9_500) {
+            val followUp = rows.dropWhile { it !== active }
+            if (followUp.size >= 11) {
+                if (!fresh(followUp)) return complete(t, "keep", "fresh_evidence")
+                checked = true
+            }
         }
         if (!checked && elapsed >= 11_000) return complete(t, "keep", "irregular_timing")
         return if (checked && onRoute >= 3) complete(t, "would_clear", "returned") else null
@@ -142,8 +147,12 @@ internal class ParallelReview(
             if (i == 0) continue
             yaw += row.yaw
             if (!yaw.isFinite() || abs(yaw)>Math.toRadians(6.0)) return false
-            if (i <= 8) {
-                displacement += .5*(row.sat+samples[i-1].sat)
+            // Velocity matching trails the latest fix by two rows.
+            if (i <= samples.lastIndex - 2) {
+                val prior = samples[i-1]
+                val time = row.satelliteTime ?: return false
+                val dt = (time - (prior.satelliteTime ?: return false)) / 1000.0
+                displacement += .5*(row.sat+prior.sat)*dt
                 if (!displacement.isFinite() || abs(displacement)>2) return false
             }
         }

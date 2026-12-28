@@ -55,9 +55,16 @@ internal class FieldArchive(private val root: File) {
             StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
     }
 
-    fun list(): List<RecordingInfo> = root.listFiles().orEmpty()
+    fun list(onUnreadable: (String) -> Unit = {}): List<RecordingInfo> = root.listFiles().orEmpty()
         .filter { it.isDirectory && File(it, "meta.json").isFile }
-        .map { meta(it.name) }.sortedByDescending { it.startedAtEpochMs }
+        .mapNotNull { dir ->
+            try {
+                meta(dir.name).also { require(it.id == dir.name) }
+            } catch (_: Exception) {
+                onUnreadable(dir.name)
+                null
+            }
+        }.sortedByDescending { it.startedAtEpochMs }
 
     fun begin(referenceId: String?, now: Long, model: String, api: Int, id: String = UUID.randomUUID().toString(), emulatorHint: Boolean? = null): String {
         if (referenceId != null) {
@@ -97,10 +104,10 @@ internal class FieldArchive(private val root: File) {
         File(directory(id), "markers.ndjson").appendText(json.encodeToString(DriveMarker.serializer(), marker) + "\n")
     }
 
-    fun annotate(id: String, placement: Placement, label: TripLabel) {
+    fun annotate(id: String, placement: Placement? = null, label: TripLabel? = null) {
         val info = meta(id)
         check(!info.protectedTrip && info.report != null)
-        write(info.copy(placement = placement, label = label))
+        write(info.copy(placement = placement ?: info.placement, label = label ?: info.label))
     }
 
     fun live(id: String, event: FieldDecision) {
@@ -124,7 +131,8 @@ internal class FieldArchive(private val root: File) {
         val info = meta(id)
         check(info.report == null)
         val dir = directory(id)
-        if (interrupted) for (log in listOf("fixes.ndjson", "live.ndjson", "markers.ndjson", "review.ndjson", "sensors.ndjson", "shadow.ndjson", "passive.ndjson", "velocity.ndjson")) {
+        val logs = listOf("fixes.ndjson", "live.ndjson", "markers.ndjson", "review.ndjson", "sensors.ndjson", "shadow.ndjson", "passive.ndjson", "velocity.ndjson")
+        if (interrupted) for (log in logs) {
             val input = File(dir, log)
             if (!input.exists()) continue
             java.io.RandomAccessFile(input, "rw").use { file ->
@@ -138,13 +146,13 @@ internal class FieldArchive(private val root: File) {
             }
         }
         val samples = read(id)
-        if (samples.isEmpty()) {
+        if (samples.isEmpty() && logs.none { File(dir, it).let { file -> file.isFile && file.length() > 0 } }) {
             check(dir.deleteRecursively())
             return
         }
-        val points = referencePoints(info)
-        val elapsed = maxOf(duration ?: 0, samples.last().receivedMs)
+        val elapsed = maxOf(duration ?: 0, samples.lastOrNull()?.receivedMs ?: 0)
         val trace = FieldTrace(elapsed, samples)
+        val points = if (samples.isEmpty()) null else referencePoints(info)
         val report = File(dir, "decisions.ndjson").bufferedWriter().use { writer ->
             trace.replay(points, decision = { d ->
                 writer.appendLine(json.encodeToString(FieldDecision.serializer(), d))
@@ -153,7 +161,7 @@ internal class FieldArchive(private val root: File) {
         val markers = File(dir, "markers.ndjson")
         val markerCount = if (markers.isFile) markers.useLines { it.count() } else 0
         val gaps = samples.zipWithNext().count { (a,b) -> b.measuredMs - a.measuredMs > 2500 }
-        write(info.copy(durationMs = elapsed, interrupted = interrupted, report = report,
+        write(info.copy(durationMs = elapsed, interrupted = interrupted || samples.isEmpty(), report = report,
             markerCount = markerCount, gpsGaps = if (info.protectedTrip) null else gaps))
     }
 
@@ -171,7 +179,11 @@ internal class FieldArchive(private val root: File) {
     /** Compare the current code without changing the original measurements or saved decisions. */
     fun replay(id: String): FieldReport {
         val info = meta(id)
-        return FieldTrace(requireNotNull(info.durationMs), read(id)).replay(referencePoints(info))
+        val samples = read(id)
+        check(samples.isNotEmpty() || info.report?.samples == 0)
+        return FieldTrace(requireNotNull(info.durationMs), samples).replay(
+            if (samples.isEmpty()) null else referencePoints(info),
+        )
     }
 
     fun report(id: String) = requireNotNull(meta(id).report)
@@ -199,11 +211,17 @@ internal class FieldArchive(private val root: File) {
             finish(id, trace.durationMs)
         }
         for (name in legacy.reversed()) Files.deleteIfExists(File(root, "$name.json").toPath())
-        list().filter { it.report == null }.forEach { finish(it.id, null, interrupted = true) }
+        list().filter { it.report == null }.forEach {
+            try {
+                finish(it.id, null, interrupted = true)
+            } catch (_: Exception) {
+                // Leave the unsealed entry in place for the library and a later retry.
+            }
+        }
     }
 
     fun delete(id: String) {
-        check(list().none { it.referenceId == id })
+        check(list { error("Cannot verify recording references") }.none { it.referenceId == id })
         check(directory(id).deleteRecursively())
     }
 

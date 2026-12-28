@@ -27,6 +27,21 @@ import java.io.IOException
 @Config(sdk = [35])
 class EventUploadWorkerTest {
     @Test
+    fun startupContinuesAfterOneEnqueueFailureButRespectsCancellation() = runBlocking {
+        val app = ApplicationProvider.getApplicationContext<RouteGuardApplication>()
+        val attempts = mutableListOf<String>()
+        val result = runCatching {
+            app.enqueuePending(listOf("one", "two", "three", "four")) {
+                attempts.add(it)
+                if (it == "one") throw IOException()
+                if (it == "three") throw CancellationException()
+            }
+        }
+        assertThat(attempts).containsExactly("one", "two", "three").inOrder()
+        assertThat(result.exceptionOrNull()).isInstanceOf(CancellationException::class.java)
+    }
+
+    @Test
     fun interruptedEventsKeepTheirIdAndNeitherSuccessNorExhaustionIsResubmitted() = runBlocking {
         val app = ApplicationProvider.getApplicationContext<RouteGuardApplication>()
         val dao = app.container.database.dao()

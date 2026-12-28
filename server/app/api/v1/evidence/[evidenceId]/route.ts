@@ -1,3 +1,4 @@
+import { z } from "zod";
 import type { NextRequest } from "next/server";
 import { NextResponse } from "next/server";
 import { requireDevice } from "@/src/lib/auth";
@@ -11,6 +12,7 @@ export async function DELETE(request: NextRequest, context: { params: Promise<{ 
   try {
     const device = await requireDevice(request);
     const { evidenceId } = await context.params;
+    z.string().uuid().parse(evidenceId);
     const rows = await sql<{ object_key: string }[]>`
       select evidence.object_key
       from evidence

@@ -30,7 +30,9 @@ static NSString *const gapID = @"home-safe-gps";
     HSMotionReading _reading;
     double _motionFixTime;
     double _lastAlert, _lastCheckpoint, _lastEpoch, _lastFixTime;
-    BOOL _ended;
+    BOOL _ended, _recordingMotion;
+    double _retrySaveAt;
+    NSString *_warning;
     NSArray *_coordinates;
 #if !defined(TARGET_OS_ISIM)
     AVSpeechSynthesizer *_voice;
@@ -115,11 +117,25 @@ static NSString *const gapID = @"home-safe-gps";
     return [data writeToFile:path options:NSDataWritingAtomic|NSDataWritingFileProtectionCompleteUntilFirstUserAuthentication error:NULL];
 }
 
+- (void)saveCheckpoint {
+    _retrySaveAt = [self persist] ? 0 : clockNow() + 5;
+}
+
+- (NSString *)warning {
+    if (_ended || !_retrySaveAt) return _warning;
+    NSString *checkpoint = @"Could not save the current trip state. Keep the app running.";
+    return _warning ? [checkpoint stringByAppendingFormat:@"\n%@", _warning] : checkpoint;
+}
+
 + (instancetype)restore {
     NSData *data = [NSData dataWithContentsOfFile:sessionPath()];
     NSDictionary *state = data.length ? [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL] : nil;
     if (![state isKindOfClass:NSDictionary.class] || ![state[@"name"] isKindOfClass:NSString.class] ||
         ![state[@"points"] isKindOfClass:NSArray.class] || [state[@"points"] count] > 100000) return nil;
+    for (NSString *key in @[@"recording", @"alarm", @"stopped", @"seconds"]) {
+        if (![state[key] isKindOfClass:NSNumber.class]) return nil;
+    }
+    if (state[@"savedAt"] && ![state[@"savedAt"] isKindOfClass:NSNumber.class]) return nil;
     NSMutableArray *points = [NSMutableArray array];
     for (NSArray *pair in state[@"points"]) {
         if (![pair isKindOfClass:NSArray.class] || pair.count!=2 || ![pair[0] isKindOfClass:NSNumber.class] ||
@@ -153,6 +169,7 @@ static NSString *const gapID = @"home-safe-gps";
         [_drive finishInterrupted:YES]; _drive = nil;
         return NO;
     }
+    _recordingMotion = _drive.highFidelity;
     [self startMotion];
     return YES;
 }
@@ -163,7 +180,7 @@ static NSString *const gapID = @"home-safe-gps";
     BOOL saved = [_drive finishInterrupted:_drive.failed];
     _drive = nil;
     _warning = saved ? @"Recording saved. Route monitoring continues." : @"Recording interrupted. Route monitoring continues.";
-    [self persist];
+    [self saveCheckpoint];
 }
 - (void)heading:(CLHeading *)heading { if (_drive.highFidelity) [_drive addHeading:heading]; }
 
@@ -198,9 +215,14 @@ static NSString *const gapID = @"home-safe-gps";
     if (_ended) return;
     [self apply:HSDetectorTick(_detector,clockNow())];
     [self checkRecording];
+    if (_retrySaveAt && clockNow() >= _retrySaveAt) [self saveCheckpoint];
 }
 
 - (void)checkRecording {
+    if (_drive && _recordingMotion && !_drive.highFidelity) {
+        _recordingMotion = NO;
+        [_drive stopMotion];
+    }
     if (_drive && _drive.duration-_lastCheckpoint >= 5) {
         _lastCheckpoint = _drive.duration;
         if (![_drive checkpoint] || _drive.duration >= 8*3600) [self stopRecording];
@@ -229,7 +251,7 @@ static NSString *const gapID = @"home-safe-gps";
     _status = next;
     if (next.gpsLost || (_position && clockNow()-_lastFixTime > 10)) _position = nil;
     if (next.alarm != previous.alarm || next.stopped != previous.stopped) {
-        if (![self persist]) _warning = @"Could not save the current alarm state. Keep the app running.";
+        [self saveCheckpoint];
         [_drive mark:next.stopped ? @"Stopped" : @"OffRoute"];
     }
     if (next.gpsLost && !previous.gpsLost && !next.alarm) {

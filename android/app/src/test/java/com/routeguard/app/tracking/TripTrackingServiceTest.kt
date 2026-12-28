@@ -13,6 +13,7 @@ import com.google.android.gms.location.FusedLocationProviderClient
 import com.google.android.gms.location.LocationCallback
 import com.google.android.gms.location.LocationRequest
 import com.google.android.gms.location.LocationResult
+import com.google.android.gms.tasks.TaskCompletionSource
 import com.google.android.gms.tasks.Tasks
 import com.routeguard.app.RouteGuardApplication
 import com.routeguard.app.core.LocationFix
@@ -41,6 +42,31 @@ import java.util.concurrent.TimeUnit
 @Config(sdk = [35])
 class TripTrackingServiceTest {
     @Test
+    fun lateSubscriptionFailureCannotRepublishAfterServiceDestruction() {
+        val app = ApplicationProvider.getApplicationContext<RouteGuardApplication>()
+        shadowOf(app).grantPermissions(Manifest.permission.ACCESS_FINE_LOCATION)
+        val dao = app.container.database.dao()
+        runBlocking { dao.saveActiveTrip(savedTrip().copy(latestFixAtEpochMillis = System.currentTimeMillis())) }
+        val pending = TaskCompletionSource<Void>()
+        val callback = slot<LocationCallback>()
+        val client = mockk<FusedLocationProviderClient>(relaxed = true)
+        every { client.requestLocationUpdates(any<LocationRequest>(), capture(callback), any<Looper>()) } returns pending.task
+        val service = Robolectric.buildService(TripTrackingService::class.java).create()
+        try {
+            replaceLocationClient(service.get(), client)
+            service.get().onStartCommand(null, 0, 1)
+            awaitMainWork { callback.isCaptured }
+        } finally {
+            service.destroy()
+        }
+        val notifications = app.getSystemService(NotificationManager::class.java)
+        notifications.cancelAll()
+        pending.setException(IllegalStateException("Late subscription failure"))
+        shadowOf(Looper.getMainLooper()).idle()
+        assertThat(shadowOf(notifications).allNotifications).isEmpty()
+    }
+
+    @Test
     fun stickyRestartContinuesTheOriginalIncidentDeadlineDespiteLocationSubscriptionFailure() {
         val app = ApplicationProvider.getApplicationContext<RouteGuardApplication>()
         shadowOf(app).grantPermissions(Manifest.permission.ACCESS_FINE_LOCATION)
@@ -62,7 +88,7 @@ class TripTrackingServiceTest {
         try {
             val queuedStages = mutableListOf<String>()
             replaceLocationClient(service.get(), locationClient)
-            every { AlertDeliveryWorker.enqueue(any(), any(), any(), any(), any(), any()) } answers {
+            coEvery { AlertDeliveryWorker.enqueue(any(), any(), any(), any(), any(), any()) } answers {
                 queuedStages.add(arg(2))
             }
             service.get().onStartCommand(null, 0, 1)
@@ -80,7 +106,7 @@ class TripTrackingServiceTest {
                 runBlocking { dao.getTrip(trip.id)?.state == "EmergencyEscalation" } &&
                     "emergency" in queuedStages
             }
-            verify(exactly = 1) {
+            coVerify(exactly = 1) {
                 AlertDeliveryWorker.enqueue(
                     service.get(), trip.id, "emergency", trip.latestLatitude, trip.latestLongitude,
                     locationAtMillis = trip.latestFixAtEpochMillis,
@@ -162,6 +188,14 @@ class TripTrackingServiceTest {
             service.get().onStartCommand(Intent(TripTrackingService.ActionSendAlertNow), 0, 1)
             awaitMainWork { runBlocking { dao.getActiveTrip()?.state } == "TrackingFailure" }
             assertThat(runBlocking { dao.getActiveTrip()?.state }).isEqualTo("TrackingFailure")
+            val notifications = shadowOf(app.getSystemService(NotificationManager::class.java))
+            val failureId = TripTrackingService.TrackingFailureNotificationId
+            awaitMainWork { notifications.getNotification(failureId) != null }
+            val extras = checkNotNull(notifications.getNotification(failureId)).extras
+            assertThat(extras.getCharSequence(Notification.EXTRA_TITLE).toString())
+                .isEqualTo("Home Safe protection unavailable")
+            assertThat(extras.getCharSequence(Notification.EXTRA_TEXT).toString())
+                .isEqualTo("Trip tracking unavailable")
             coVerify(exactly = 1) {
                 AlertDeliveryWorker.enqueueManualSos(service.get(), trip.id, any(), false, null)
             }
@@ -193,7 +227,7 @@ class TripTrackingServiceTest {
         shadowOf(app).grantPermissions(Manifest.permission.ACCESS_FINE_LOCATION)
         val dao = app.container.database.dao()
         val trip = savedTrip().copy(
-            state = "EmergencyEscalation", submittedAlerts = 6,
+            state = "EmergencyEscalation", submittedAlerts = 6, automaticContactEvidence = true,
             alarmStartedAtEpochMillis = System.currentTimeMillis() - 34_000,
             latestFixAtEpochMillis = System.currentTimeMillis() - 31_000,
         )
@@ -213,7 +247,7 @@ class TripTrackingServiceTest {
             assertThat(restored.gpsDegraded).isTrue()
             assertThat(restored.latestLatitude).isEqualTo(trip.latestLatitude)
             assertThat(shadowOf(app).nextStartedActivity).isNull()
-            verify(exactly = 0) { AlertDeliveryWorker.enqueue(any(), any(), any(), any(), any(), any()) }
+            coVerify(exactly = 0) { AlertDeliveryWorker.enqueue(any(), any(), any(), any(), any(), any()) }
             verify(exactly = 1) { client.requestLocationUpdates(any<LocationRequest>(), any<LocationCallback>(), any<Looper>()) }
         } finally {
             service.destroy()
@@ -239,10 +273,10 @@ class TripTrackingServiceTest {
         val stages = mutableListOf<String>()
         try {
             replaceLocationClient(service.get(), client)
-            every { AlertDeliveryWorker.enqueue(any(), any(), any(), any(), any(), any()) } answers { stages.add(arg(2)) }
+            coEvery { AlertDeliveryWorker.enqueue(any(), any(), any(), any(), any(), any()) } answers { stages.add(arg(2)) }
             service.get().onStartCommand(null, 0, 1)
             awaitMainWork { callback.isCaptured }
-            for (i in 0..3) {
+            for (i in 0..2) {
                 looper.idleFor(3, TimeUnit.SECONDS)
                 val location = Location("test").apply {
                     accuracy = 8f
@@ -251,7 +285,11 @@ class TripTrackingServiceTest {
                     elapsedRealtimeNanos = SystemClock.elapsedRealtimeNanos()
                 }
                 callback.captured.onLocationResult(LocationResult.create(listOf(location)))
-                if (i < 2) assertThat(stages).isEmpty()
+                awaitMainWork { runBlocking { dao.getTrip(trip.id)?.latestLatitude == location.latitude } }
+                if (i < 2) {
+                    assertThat(runBlocking { dao.getTrip(trip.id)!!.automaticContactEvidence }).isFalse()
+                    assertThat(stages).isEmpty()
+                }
             }
             awaitMainWork { stages.isNotEmpty() }
             assertThat(stages).containsExactly("emergency")
@@ -280,7 +318,7 @@ class TripTrackingServiceTest {
         try {
             val tracker = service.get()
             replaceLocationClient(tracker, client)
-            every { AlertDeliveryWorker.enqueue(any(), any(), any(), any(), any(), any()) } returns Unit
+            coEvery { AlertDeliveryWorker.enqueue(any(), any(), any(), any(), any(), any()) } returns Unit
             tracker.onStartCommand(null, 0, 1)
             awaitMainWork { callback.isCaptured }
             // Supply a completed worker result at its main-thread boundary, without real GNSS hardware.
@@ -316,10 +354,51 @@ class TripTrackingServiceTest {
             val saved = runBlocking { dao.getTrip(trip.id)!! }
             assertThat(saved.alarmStartedAtElapsedMillis).isEqualTo(now)
             assertThat(saved.automaticContactEvidence).isFalse()
-            verify(exactly = 0) { AlertDeliveryWorker.enqueue(any(), any(), any(), any(), any(), any()) }
+            coVerify(exactly = 0) { AlertDeliveryWorker.enqueue(any(), any(), any(), any(), any(), any()) }
         } finally {
             service.destroy()
             unmockkObject(AlertDeliveryWorker.Companion)
+        }
+    }
+
+    @Test
+    fun recordingChangesRefreshAnUnchangedIncidentWithoutRepeatingTheAlarm() {
+        val app = ApplicationProvider.getApplicationContext<RouteGuardApplication>()
+        shadowOf(app).grantPermissions(Manifest.permission.ACCESS_FINE_LOCATION)
+        val trip = savedTrip().copy(
+            serverTripId = null, state = "StoppedAfterAlarm", latestFixAtEpochMillis = System.currentTimeMillis(),
+        )
+        runBlocking { app.container.database.dao().saveActiveTrip(trip) }
+        val client = mockk<FusedLocationProviderClient>(relaxed = true)
+        val callback = slot<LocationCallback>()
+        every { client.requestLocationUpdates(any<LocationRequest>(), capture(callback), any<Looper>()) } returns Tasks.forResult(null)
+        val notifications = shadowOf(app.getSystemService(NotificationManager::class.java))
+        fun current() = notifications.allNotifications.single()
+        fun text() = current().extras.getCharSequence(Notification.EXTRA_TEXT).toString()
+        val service = Robolectric.buildService(TripTrackingService::class.java).create()
+        mockkObject(TripRecording)
+        try {
+            every { TripRecording.active } returns true
+            every { TripRecording.error } returns null
+            replaceLocationClient(service.get(), client)
+            service.get().onStartCommand(null, 0, 1)
+            awaitMainWork { callback.isCaptured }
+            val base = "Vehicle stopped after alarm · SMS unavailable"
+            assertThat(text()).isEqualTo("$base · Recording")
+            val channel = current().channelId
+
+            every { TripRecording.error } returns "Synthetic write failure"
+            shadowOf(Looper.getMainLooper()).idleFor(1, TimeUnit.SECONDS)
+            assertThat(text()).isEqualTo("$base · Recording issue")
+            assertThat(current().channelId).isEqualTo(channel)
+            assertThat(current().flags and Notification.FLAG_ONLY_ALERT_ONCE).isNotEqualTo(0)
+
+            every { TripRecording.active } returns false
+            shadowOf(Looper.getMainLooper()).idleFor(1, TimeUnit.SECONDS)
+            assertThat(text()).isEqualTo(base)
+        } finally {
+            unmockkObject(TripRecording)
+            service.destroy()
         }
     }
 
@@ -375,7 +454,8 @@ class TripTrackingServiceTest {
             val live = archive.list().map {
                 java.io.File(app.noBackupFilesDir, "gps-protected/${it.id}/live.ndjson").readText()
             }
-            assertThat(live.first()).isEqualTo(live.last())
+            assertThat(live).hasSize(2)
+            assertThat(live[0]).isEqualTo(live[1])
             TripRecording.optIn(app, false, false)
             runTrip(3)
             assertThat(archive.list()).hasSize(2)

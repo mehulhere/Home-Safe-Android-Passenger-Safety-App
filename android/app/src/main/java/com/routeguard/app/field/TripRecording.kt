@@ -35,6 +35,7 @@ internal object TripRecording {
     // Owned exclusively by the serial writer.
     private var shadow: ShadowSession? = null
     private var current: String? = null
+    @Volatile private var sessionToken = Any()
     private var startedNs = 0L
     private var archive: FieldArchive? = null
 
@@ -91,14 +92,19 @@ internal object TripRecording {
 
     // Never block tracking, camera work, or an alert on disk IO, storage failure or replay.
     private fun enqueue(action: () -> Unit) {
+        val token = sessionToken
         writer.launch {
             try {
                 action()
             } catch (_: Exception) {
                 closeShadow("interrupted")
-                shadowActive = false
                 current = null
-                error = "Recording interrupted. Check storage and review saved trips."
+                synchronized(this@TripRecording) {
+                    if (token === sessionToken) {
+                        shadowActive = false
+                        error = "Recording interrupted. Check storage and review saved trips."
+                    }
+                }
             }
         }
     }
@@ -110,6 +116,7 @@ internal object TripRecording {
         val epoch = System.currentTimeMillis()
         val app = context.applicationContext
         val permission = if (shadowOptedIn(context, silent)) ShadowGate(startNs) else null
+        synchronized(this) { sessionToken = Any() }
         lastMarker = null
         silentMode = silent
         gate = permission

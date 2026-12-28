@@ -33,10 +33,24 @@ internal class RouteProgress {
             return false
         }
 
+        val latest = history.lastOrNull()
+        if (latest != null && fix.elapsedRealtimeMillis - latest.fix.elapsedRealtimeMillis < SampleSpacingMillis) {
+            // Recheck existing contact evidence with this endpoint replacing the last sample.
+            // A burst must neither add detector samples nor start a new confirmation.
+            if (evidence != TravelEvidence.None) {
+                val check = RouteProgress()
+                check.history.addAll(history.dropLast(1))
+                if (check.sample(fix, projection) != evidence) evidence = TravelEvidence.None
+            }
+            return false
+        }
+        evidence = sample(fix, projection)
+        return evidence != TravelEvidence.None
+    }
+
+    private fun sample(fix: LocationFix, projection: RouteProjection): TravelEvidence {
         val previous = history.lastOrNull()
         if (previous != null) {
-            // A burst of correlated callbacks must not outweigh several seconds of ordinary fixes.
-            if (fix.elapsedRealtimeMillis - previous.fix.elapsedRealtimeMillis < SampleSpacingMillis) return false
             val travel = RouteGeometry.haversineMetres(previous.fix.point, fix.point)
             val change = abs(projection.along - previous.projection.along)
             // At crossings the nearest segment can jump to a distant part of the same itinerary.
@@ -44,12 +58,11 @@ internal class RouteProgress {
         }
         if (history.size == WindowSize + LeadIn) history.removeFirst()
         history.addLast(Sample(fix, projection))
-        evidence = when {
+        return when {
             backtracking() -> TravelEvidence.Backtracking
             parallelTravel() -> TravelEvidence.Parallel
             else -> TravelEvidence.None
         }
-        return evidence != TravelEvidence.None
     }
 
     private fun backtracking(): Boolean {

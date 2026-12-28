@@ -96,7 +96,9 @@ class ShadowDeviceTest {
                 assertEquals(SafetyState.ConfirmedDeviationAlarm, alarm.state)
                 assertEquals(t+60, alarm.alarmStartedAtMillis)
                 assertFalse(contacts.eligible)
-                assertNull(contacts.stage(machine.tick(t+10060, true).state))
+                val warning = machine.tick(t+10060, true)
+                assertEquals(SafetyState.FinalWarning, warning.state)
+                assertNull(contacts.stage(warning.state))
                 assertNull(machine.confirmFusion(fix, t+10070))
                 return
             }

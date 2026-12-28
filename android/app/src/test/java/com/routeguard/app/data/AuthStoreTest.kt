@@ -26,7 +26,7 @@ class AuthStoreTest {
         val second = AuthStore(context).installationId
 
         assertThat(first).isEqualTo(second)
-        assertThat(first).matches("[0-9a-f-]{36}")
+        assertThat(java.util.UUID.fromString(first).toString()).isEqualTo(first)
     }
 
     @Test

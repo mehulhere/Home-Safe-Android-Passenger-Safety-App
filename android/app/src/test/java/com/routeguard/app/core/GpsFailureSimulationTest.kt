@@ -70,6 +70,7 @@ class GpsFailureSimulationTest {
 
         repeat(300) { index ->
             val at = index * 1_000L
+            assertThat(simulation.checkGps(at)).isEqualTo(GpsHealthEvent.None)
             if (index % 17 == 0) {
                 simulation.fix(at, longitude = 77.2150, accuracy = 90.0)
             } else if (index % 29 == 0) {
@@ -77,6 +78,7 @@ class GpsFailureSimulationTest {
             } else {
                 val jitter = random.nextDouble(-0.00020, 0.00020)
                 simulation.fix(at, longitude = 77.2090 + jitter, accuracy = random.nextDouble(5.0, 25.0))
+                assertThat(simulation.machine.snapshot.latestFix?.elapsedRealtimeMillis).isEqualTo(at)
             }
         }
 

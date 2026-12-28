@@ -109,6 +109,27 @@ class ShadowConsentTest {
         assertThat(next.isHeld).isFalse()
     }
 
+    @Test fun failedFinalizationCannotPublishAnErrorIntoTheNextTrip() {
+        TripRecording.optIn(app, false, true)
+        TripRecording.start(app, SystemClock.elapsedRealtimeNanos(), plan = "???o}@")
+        drain()
+        val archive = TripRecording.archive(app, false)
+        val id = archive.list().single().id
+        val dir = File(app.noBackupFilesDir, "gps-protected/$id")
+        File(dir, "fixes.ndjson").writeText("invalid\n")
+        // Keep the writer busy until the new session owns the status indicators.
+        runBlocking {
+            withContext(TripRecording.io) {
+                TripRecording.finish()
+                TripRecording.start(app, SystemClock.elapsedRealtimeNanos(), plan = "???o}@")
+            }
+        }
+        drain()
+        assertThat(archive.list()).hasSize(2)
+        assertThat(TripRecording.active).isTrue()
+        assertThat(TripRecording.error).isNull()
+    }
+
     @Test fun shadowWriteFailureStopsOnlyShadowAndGpsArchiveStillSeals() {
         val archive = TripRecording.archive(app, false)
         TripRecording.optIn(app, false, true)

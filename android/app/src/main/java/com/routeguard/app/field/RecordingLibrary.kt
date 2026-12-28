@@ -65,12 +65,15 @@ internal fun RecordingLibrary(
         busy = true
         scope.launch {
             try {
+                var unreadable = 0
                 entries = withContext(NonCancellable + TripRecording.io) {
                     check(!TripRecording.active)
                     archive.action()
-                    archive.list()
+                    archive.list { unreadable++ }
                 }
-                message = done
+                message = if (unreadable == 0) done else listOfNotNull(
+                    done, "Some recordings have unreadable details and were skipped.",
+                ).joinToString(" ")
             } catch (_: Exception) {
                 message = "Couldn’t complete this action. Check storage and try again."
             } finally { busy = false }
@@ -142,6 +145,7 @@ internal fun RecordingLibrary(
             if (current != null) {
                 Picker(name(current), entries.map(::name)) { selected = entries[it].id }
                 if (current.emulatorHint == true) Text("Emulator drive · Exclude from real-phone training")
+                if (current.report == null) Text("Couldn’t recover this recording. Its files are still on this device.")
                 if (current.interrupted) Text("Interrupted recording · partial data")
                 current.shadow?.let { study ->
                     val mode = if (silent) "High fidelity" else "Shadow mode"

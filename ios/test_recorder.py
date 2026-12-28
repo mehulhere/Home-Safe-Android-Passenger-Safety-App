@@ -155,7 +155,9 @@ class Recorder(unittest.TestCase):
         self.assertIn("Remove linked repeats first", log)
         self.assertEqual(len(self.saved()), 2)
         self.launch(f"tapid library; tapid view-{repeat['id']}; tapid delete; tapid alert-Delete; wait .25; "
-                    f"tapid view-{first['id']}; tapid delete; tapid alert-Cancel; wait .2; tapid delete; tapid alert-Delete; wait .25")
+                    f"tapid view-{first['id']}; tapid delete; tapid alert-Cancel; wait .2")
+        self.assertEqual([drive["id"] for drive in self.saved()], [first["id"]])
+        self.launch(f"tapid library; tapid view-{first['id']}; tapid delete; tapid alert-Delete; wait .25")
         self.assertEqual(self.saved(), [])
         self.assertTrue(archive.exists())
 

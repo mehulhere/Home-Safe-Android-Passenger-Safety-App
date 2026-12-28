@@ -51,7 +51,10 @@ class AutomaticContactPolicyTest {
     @Test fun lowQualityOrStationaryEvidenceDoesNotEnableMessages() {
         for (t in 0..5) sample(t, 100)
         for (t in 6..20) sample(t, 170, accuracy = 42.0)
-        for (t in 21..26) sample(t, 150, speed = 0.0)
+        for (t in 21..26) {
+            sample(t, 150, speed = 0.0)
+            assertThat(policy.supportingFixes).isEqualTo(0)
+        }
         assertThat(policy.eligible).isFalse()
     }
 

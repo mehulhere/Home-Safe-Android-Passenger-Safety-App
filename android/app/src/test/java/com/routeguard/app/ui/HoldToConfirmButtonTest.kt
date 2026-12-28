@@ -55,6 +55,7 @@ class HoldToConfirmButtonTest {
                 }
                 touch(MotionEvent.ACTION_DOWN)
                 main.idleFor(Duration.ofMillis(millis))
+                if (millis == 3_000L) assertThat(requests).isEqualTo(1)
                 touch(end)
                 main.idleFor(Duration.ofMillis(300))
             }
@@ -62,7 +63,7 @@ class HoldToConfirmButtonTest {
             hold(1_000, MotionEvent.ACTION_CANCEL)
             main.idleFor(Duration.ofSeconds(4))
             assertThat(requests).isEqualTo(0)
-            hold(4_000, MotionEvent.ACTION_UP)
+            hold(3_000, MotionEvent.ACTION_UP)
             assertThat(requests).isEqualTo(1)
         } finally {
             controller.pause().stop().destroy()
@@ -99,7 +100,8 @@ class HoldToConfirmButtonTest {
             main.idleFor(Duration.ofMillis(3_000))
             assertThat(requests).isEqualTo(0)
             key(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER)
-            main.idleFor(Duration.ofMillis(3_200))
+            main.idleFor(Duration.ofMillis(2_950))
+            assertThat(requests).isEqualTo(1)
             key(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER, 1)
             main.idleFor(Duration.ofMillis(3_200))
             key(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ENTER)

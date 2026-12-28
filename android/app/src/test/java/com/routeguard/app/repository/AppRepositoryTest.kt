@@ -53,7 +53,7 @@ class AppRepositoryTest {
         every { dao.observeContacts() } returns emptyFlow()
         every { dao.observeActiveTrip() } returns emptyFlow()
         coEvery { dao.getActiveTrip() } returns null
-        repository = AppRepository(dao, api, authStore)
+        repository = AppRepository(dao, api, authStore, localAlertsOnly = false)
     }
 
     private fun stubMissingRegistration() {

@@ -49,6 +49,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.routeguard.app.R
 import com.routeguard.app.data.ActiveTripEntity
+import com.routeguard.app.data.requiresSosConfirmation
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -85,7 +86,7 @@ internal fun ActiveTripScreen(
         else -> listOf(Color(0xFF103893), Color(0xFF1554CE))
     }
     val fontScale = LocalDensity.current.fontScale
-    val onAlert = { if (trip.manualSosActive) confirmRepeat = true else sendManualAlert(false) }
+    val onAlert = { if (trip.requiresSosConfirmation) confirmRepeat = true else sendManualAlert(false) }
     key(trip.id) {
         BoxWithConstraints(Modifier.fillMaxSize().background(colors.first()).safeDrawingPadding()) {
             val landscape = maxWidth > maxHeight && maxWidth >= 540.dp
@@ -289,9 +290,9 @@ private fun TripActions(
         if (trip.serverTripId != null) {
             Spacer(Modifier.height(if (compact) 8.dp else 10.dp))
             TripAction(
-                if (trip.manualSosActive) "New SOS…" else "Alert contacts",
+                if (trip.requiresSosConfirmation) "New SOS…" else "Alert contacts",
                 when {
-                    trip.manualSosActive -> "Confirm before sending again"
+                    trip.requiresSosConfirmation -> "Confirm before sending again"
                     trip.mapPosition() == null -> "Send SOS · Location may be unavailable"
                     else -> "Send an SOS with a location link"
                 },

@@ -17,6 +17,7 @@ vi.mock("../lib/db", () => ({ sql: mocks.sql }));
 vi.mock("../lib/env", () => ({ env: mocks.env }));
 vi.mock("../lib/providers", () => ({ createSmsProvider: () => ({ send: mocks.send }) }));
 
+import { earlyWarningMessage } from "../lib/messages";
 import { claimJobs, processJob, runWorker, runWorkerIteration, type ClaimedJob } from "./alert-worker";
 
 const job: ClaimedJob = {
@@ -75,6 +76,18 @@ describe("alert worker", () => {
       { providerMessageId: "two", status: "accepted", contactId: second.id },
     ]);
     expect(mocks.sql.mock.lastCall?.slice(1)).toContain("sent");
+  });
+
+  it("refreshes the latest known location in a delayed warning", async () => {
+    const input = { passengerName: "Test", destination: "North Station", localTime: "12:00" };
+    const message = (point: string) => earlyWarningMessage({ ...input, mapLink: `https://maps.google.com/?q=${point}` });
+    mocks.sql.mockResolvedValue([]).mockResolvedValueOnce([first])
+      .mockResolvedValueOnce([{ id: job.id, latest_latitude: 1, latest_longitude: 2 }]);
+    mocks.send.mockResolvedValueOnce({ providerMessageId: "one", status: "accepted" });
+
+    await processJob({ ...job, stage: "early_warning", attempts: 1, message_body: message("0,0") });
+
+    expect(mocks.send).toHaveBeenCalledWith({ to: first.phone_number_e164, body: message("1,2") });
   });
 
   it("continues past a failed recipient and skips earlier successes on retry", async () => {

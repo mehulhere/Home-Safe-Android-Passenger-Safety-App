@@ -93,9 +93,8 @@ class ShadowOrbitTest {
         for (invalid in listOf(
             third.copy(status = GnssNavigationMessage.STATUS_UNKNOWN),
             third.copy(dataBase64 = "!".repeat(56)),
-            third.copy(dataBase64 = Base64.getEncoder().encodeToString(ByteArray(41))),
+            third.copy(dataBase64 = Base64.getEncoder().encodeToString(Base64.getDecoder().decode(third.dataBase64) + 0.toByte())),
             third.copy(type = GnssNavigationMessage.TYPE_GPS_L2CNAV),
-            third.copy(submessageId = 2),
             frame(3) { it[9] = 218 shl 22 },
         )) {
             orbit.ingest(invalid, 2L)
@@ -103,6 +102,8 @@ class ShadowOrbitTest {
         }
         orbit.ingest(third.copy(status = GnssNavigationMessage.STATUS_PARITY_REBUILT), 3L)
         assertThat(orbit.state(5, 0.0, 3L)).isNotNull()
+        orbit.ingest(third.copy(submessageId = 2), 4L)
+        assertThat(orbit.state(5, 0.0, 4L)).isNotNull()
         assertThat(orbit.state(5, 0.0, 2L)).isNull()
         assertThat(orbit.state(6, 0.0, 3L)).isNull()
         assertThat(orbit.state(5, 7201.0, 7_201_000_000_000L)).isNull()
@@ -112,6 +113,23 @@ class ShadowOrbitTest {
         assertThat(orbit.state(5, 0.0, 4L)).isNull()
         orbit.ingest(frame(1) { it[1] = it[1] or (1 shl 12) }, 5L)
         assertThat(orbit.state(5, 0.0, 5L)).isNull()
+    }
+
+    @Test
+    fun delayedEpochUsesOnlyAFreshPrecedingAnchor() {
+        val gnss = ShadowGnss(0)
+        fun epoch(ms: Long): String? {
+            val ns = ms * 1_000_000
+            return gnss.observe(ShadowSample(ns, 10_000_000_000, "gnss",
+                clock = ShadowClock(ns, 0, elapsedNs = ns)))?.status
+        }
+        for (ms in listOf(500L, 1_000L, 9_000L)) {
+            gnss.anchor(FieldReading(ms, ms, .0, .0, 4.0, 8.0, true))
+        }
+        assertThat(epoch(499)).isEqualTo("anchor")
+        assertThat(epoch(6_000)).isEqualTo("no_usable_broadcast_signals")
+        assertThat(epoch(6_001)).isEqualTo("anchor")
+        assertThat(epoch(9_000)).isEqualTo("no_usable_broadcast_signals")
     }
 
     @Test

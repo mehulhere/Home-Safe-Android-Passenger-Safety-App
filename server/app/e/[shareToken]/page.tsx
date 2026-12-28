@@ -42,18 +42,21 @@ export default async function EvidencePage({ params }: { params: Promise<{ share
   );
 }
 
-type Photo = { id: string; object_key: string; byte_size: number; captured_at: Date; person_confidence: number };
+type Photo = { id: string; object_key: string; byte_size: number; captured_at: Date; captured_text: string; person_confidence: number };
 
 async function IncidentPhotos({ tripId }: { tripId: string }) {
   // Count verified photos, not upload reservations. Keep storage concurrency bounded.
   const evidence: (Photo & { imageUrl: string })[] = [];
   let unavailable = false;
-  let offset = 0;
+  // A JS Date would truncate sub-millisecond ties in the pagination cursor.
+  let cursor: Photo | undefined;
   while (evidence.length < 100) {
-    const rows = await sql<Photo[]>`
-      select id, object_key, byte_size, captured_at, person_confidence
+    const rows: Photo[] = await sql<Photo[]>`
+      select id, object_key, byte_size, captured_at, captured_at::text as captured_text, person_confidence
       from evidence where trip_id = ${tripId}
-      order by captured_at desc, id desc limit 100 offset ${offset}
+        and (${cursor?.id ?? null}::uuid is null or
+          (captured_at, id) < (${cursor?.captured_text ?? null}::timestamptz, ${cursor?.id ?? null}::uuid))
+      order by captured_at desc, id desc limit 100
     `;
     for (let i = 0; i < rows.length && evidence.length < 100; i += 12) {
       const batch = rows.slice(i, i + 12);
@@ -64,7 +67,7 @@ async function IncidentPhotos({ tripId }: { tripId: string }) {
       }
     }
     if (rows.length < 100) break;
-    offset += rows.length;
+    cursor = rows.at(-1);
   }
   return (
     <>
@@ -76,7 +79,7 @@ async function IncidentPhotos({ tripId }: { tripId: string }) {
               {/* Presigned object URLs are short-lived and cannot use Next image optimization. */}
               <img src={item.imageUrl} alt={"Incident evidence captured at " + item.captured_at.toISOString()} />
               <figcaption>
-                {item.captured_at.toLocaleString()} · person confidence {Math.round(item.person_confidence * 100)}%
+                {item.captured_at.toLocaleString("en-GB", { timeZone: "UTC", timeZoneName: "short" })} · person confidence {Math.round(item.person_confidence * 100)}%
               </figcaption>
             </figure>
           ))}

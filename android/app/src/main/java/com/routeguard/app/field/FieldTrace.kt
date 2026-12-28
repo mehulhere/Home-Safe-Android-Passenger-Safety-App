@@ -120,7 +120,8 @@ internal fun SafetySnapshot.decision(ms: Long, accepted: Boolean?, policy: Autom
 
 /** Replay only pure detector decisions. No effect is dispatched, including after confirmation. */
 internal fun FieldTrace.replay(reference: List<GeoPoint>? = null, decision: (FieldDecision) -> Unit = {}, keepPoint: (GeoPoint) -> Unit = {}): FieldReport {
-    require(schemaVersion == 1 && readings.isNotEmpty())
+    require(schemaVersion == 1)
+    if (readings.isEmpty()) return FieldReport(durationMs, 0, 0, false, 0, 0, null, null)
     // The reference has no expected route. Reuse the detector's fix eligibility/jump checks only.
     val detector = SafetyStateMachine(reference ?: listOf(readings.first().fix().point))
     val health = GpsHealthMonitor().apply { start(0) }
@@ -157,7 +158,7 @@ internal fun FieldTrace.replay(reference: List<GeoPoint>? = null, decision: (Fie
     for (reading in readings) {
         advanceTo(reading.receivedMs)
         val fix = reading.fix()
-        val previous = detector.snapshot.state
+        val previous = detector.snapshot
         val snapshot = detector.accept(fix)
         if (snapshot.latestFix === fix) trial.observe(snapshot)
         emit(snapshot, reading.receivedMs, snapshot.latestFix === fix)
@@ -166,7 +167,9 @@ internal fun FieldTrace.replay(reference: List<GeoPoint>? = null, decision: (Fie
         health.onAcceptedFix(fix.elapsedRealtimeMillis)
         keepPoint(fix.point)
         if (reference == null) continue
-        if (previous != SafetyState.SuspectedDeviation && snapshot.state == SafetyState.SuspectedDeviation) {
+        if (snapshot.state == SafetyState.SuspectedDeviation &&
+            previous.deviationStartedAtMillis != snapshot.deviationStartedAtMillis
+        ) {
             suspicions++
         }
         snapshot.distanceFromRouteMetres?.let { maxDistance = maxOf(maxDistance ?: 0.0, it) }

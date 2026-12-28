@@ -20,8 +20,8 @@
     NSArray *_results, *_routes;
     NSUInteger _selected;
     BOOL _busy, _waiting, _arming, _record, _high, _unreadable, _permissionLost;
-    NSString *_notice;
-    NSTimer *_timer;
+    NSString *_notice, *_shownWarning;
+    NSTimer *_timer, *_fixTimer;
     LAContext *_auth;
     HSProtectedTrip *_trip;
     HSRoutePreview *_map;
@@ -200,6 +200,10 @@
     [self render];
 }
 
+- (CGFloat)heightForStatusLabel:(UILabel *)label {
+    return ceil([label sizeThatFits:CGSizeMake(_width,CGFLOAT_MAX)].height)+3;
+}
+
 - (void)renderActive {
     if (_trip) {
         _status = HSLabel(@"",UIFontTextStyleLargeTitle,HSInk());
@@ -207,14 +211,15 @@
         [self add:_status height:48];
         [self label:[@"To " stringByAppendingString:_trip.destination] style:UIFontTextStyleHeadline color:HSInk()];
         _signal = HSLabel(@"",UIFontTextStyleSubheadline,HSMuted());
-        [self add:_signal height:28];
         _motionInfo = HSLabel(@"",UIFontTextStyleFootnote,HSMuted());
         _motionInfo.accessibilityIdentifier = @"motion-check";
-        [self add:_motionInfo height:MAX(38,[UIFont preferredFontForTextStyle:UIFontTextStyleFootnote].lineHeight*2)];
-        [self preview:_trip.points height:MAX(130,MIN(275,_size.height-520))];
         _advice = HSLabel(@"",UIFontTextStyleHeadline,HSInk());
-        [self add:_advice height:MAX(55,[UIFont preferredFontForTextStyle:UIFontTextStyleHeadline].lineHeight*3)];
         [self updateStatus];
+        [self add:_signal height:[self heightForStatusLabel:_signal]];
+        [self add:_motionInfo height:[self heightForStatusLabel:_motionInfo]];
+        [self preview:_trip.points height:MAX(130,MIN(275,_size.height-520))];
+        [self updateMap];
+        [self add:_advice height:[self heightForStatusLabel:_advice]];
     } else {
         [self label:@"Tracking unavailable" style:UIFontTextStyleTitle1 color:HSError()];
         [self label:@"The saved trip could not be restored. Authenticate to clear it and start again." style:UIFontTextStyleBody color:HSInk()];
@@ -225,7 +230,8 @@
     [self add:HSButton(@"Call 112",@"phone.fill",@"dial",self,@selector(call)) height:54];
     [self link:@"End protected trip" key:@"end" action:@selector(authenticate)];
     if (_trip.recording) [self link:@"Stop recording only" key:@"stop-log" action:@selector(stopLog)];
-    if (_trip.warning) [self label:_trip.warning style:UIFontTextStyleFootnote color:HSMuted()];
+    _shownWarning = _trip.warning;
+    if (_shownWarning) [self label:_shownWarning style:UIFontTextStyleFootnote color:HSMuted()];
 }
 
 - (void)credit { [UIApplication.sharedApplication openURL:[NSURL URLWithString:@"https://www.openstreetmap.org/copyright"] options:@{} completionHandler:nil]; }
@@ -274,6 +280,7 @@
 }
 
 - (void)startGPS {
+    [_fixTimer invalidate];
     if (!_gps) {
         _gps = [CLLocationManager new];
         _gps.desiredAccuracy = kCLLocationAccuracyBestForNavigation;
@@ -284,16 +291,6 @@
     }
     if (_gps.authorizationStatus == kCLAuthorizationStatusNotDetermined) [_gps requestWhenInUseAuthorization];
     else [self locationManagerDidChangeAuthorization:_gps];
-    if (_waiting) {
-        CLLocationManager *manager = _gps;
-        __weak typeof(self) owner = self;
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,15*NSEC_PER_SEC),dispatch_get_main_queue(),^{
-            HSSafetyController *s = owner;
-            if (!s || !s->_waiting || s->_gps != manager) return;
-            s->_waiting = NO; [manager stopUpdatingLocation];
-            s->_notice = @"No recent precise location. Move near a road and search again."; [s render];
-        });
-    }
 }
 
 - (BOOL)precise {
@@ -315,6 +312,19 @@
         manager.allowsBackgroundLocationUpdates = _trip != nil;
         manager.showsBackgroundLocationIndicator = _trip != nil;
         [manager startUpdatingLocation];
+        if (_trip.recording && _high && CLLocationManager.headingAvailable) {
+            manager.headingFilter = kCLHeadingFilterNone;
+            [manager startUpdatingHeading];
+        }
+        if (_waiting && !_fixTimer.valid) {
+            __weak typeof(self) owner = self;
+            _fixTimer = [NSTimer scheduledTimerWithTimeInterval:15 repeats:NO block:^(NSTimer *timer) {
+                HSSafetyController *s = owner;
+                if (!s || !s->_waiting || s->_gps != manager) return;
+                s->_waiting = NO; [manager stopUpdatingLocation];
+                s->_notice = @"No recent precise location. Move near a road and search again."; [s render];
+            }];
+        }
     }
 }
 
@@ -332,17 +342,17 @@
     if (_trip) {
         BOOL recording = _trip.recording;
         for (CLLocation *location in locations) [_trip receive:location];
-        if (recording && !_trip.recording) { [_gps stopUpdatingHeading]; [self render]; }
-        [self updateStatus]; return;
+        [self refreshTripWasRecording:recording]; return;
     }
     CLLocation *last = locations.lastObject;
     if (!last || last.horizontalAccuracy < 0 || last.horizontalAccuracy > 50 || !CLLocationCoordinate2DIsValid(last.coordinate)
         || last.timestamp.timeIntervalSinceNow > .25 || last.timestamp.timeIntervalSinceNow < -10) return;
     _fix = last;
-    if (_waiting) [self plan];
+    if (_waiting) { _notice = nil; [self plan]; }
 }
 
 - (void)plan {
+    [_fixTimer invalidate];
     _waiting = NO; _busy = YES; _routeOrigin = _fix; _routes = nil; _selected = 0;
     [self render];
     __weak typeof(self) owner = self;
@@ -401,10 +411,6 @@
 
 - (void)beginTracking {
     [self startGPS];
-    if (_trip.recording && _high && CLLocationManager.headingAvailable) {
-        _gps.headingFilter = kCLHeadingFilterNone;
-        [_gps startUpdatingHeading];
-    }
     _timer = [NSTimer scheduledTimerWithTimeInterval:1 target:self selector:@selector(tick:) userInfo:nil repeats:YES];
 }
 
@@ -416,28 +422,51 @@
 - (void)tick:(NSTimer *)timer {
     BOOL recording = _trip.recording;
     [_trip tick];
-    if (recording && !_trip.recording) { [_gps stopUpdatingHeading]; [self render]; }
+    [self refreshTripWasRecording:recording];
+}
+
+- (void)refreshTripWasRecording:(BOOL)wasRecording {
+    BOOL ended = wasRecording && !_trip.recording;
+    if (ended) [_gps stopUpdatingHeading];
+    NSString *warning = _trip.warning;
+    if (ended || (warning != _shownWarning && ![warning isEqualToString:_shownWarning])) {
+        [self render]; return;
+    }
+    if (!_signal) return;
     [self updateStatus];
+    [self updateMap];
+    for (UILabel *label in @[_signal, _motionInfo, _advice]) {
+        if (label.frame.size.height == [self heightForStatusLabel:label]) continue;
+        CGFloat offset = _scroll.contentOffset.y;
+        [self render];
+        _scroll.contentOffset = CGPointMake(0,MAX(0,MIN(offset,_scroll.contentSize.height-_scroll.bounds.size.height)));
+        break;
+    }
 }
 
 - (void)updateStatus {
     HSObservation state = _trip.status;
     CLLocation *fix = _permissionLost ? nil : _trip.position;
     BOOL lost = _permissionLost || state.gpsLost;
-    _status.text = state.stopped ? @"Vehicle stopped" : state.alarm ? @"Off route" : lost ? @"GPS unavailable" :
+    _status.text = state.alarm && !state.stopped ? @"Off route" : lost ? @"GPS unavailable" :
+        state.stopped ? @"Vehicle stopped" :
         !fix ? @"Finding GPS…" : state.suspect ? @"Checking route" : @"On route";
     _status.textColor = state.alarm || lost ? HSError() : HSAccent();
     _signal.text = fix ? [NSString stringWithFormat:@"GPS ±%.0f m  ·  %@%@",fix.horizontalAccuracy,
         fix.speed < 0 ? @"Speed unknown" : [NSString stringWithFormat:@"%.0f km/h",fix.speed*3.6],_trip.recording ? @"  ·  Recording" : @""] :
         (lost ? @"Route checks paused until GPS returns" : @"Waiting for a reliable fix");
-    _advice.text = state.stopped ? @"The trip is still active. Stay aware if the vehicle moves." :
+    _advice.text = state.stopped && lost ? @"A stop was confirmed earlier. Current movement is unknown until GPS returns." :
+        state.stopped ? @"The trip is still active. Stay aware if the vehicle moves." :
         state.alarm ? (state.alarmSeconds >= 25 ? @"Call 112 if you need emergency help." : @"If safe, ask the driver to stop.") :
         lost ? @"Check location access and move to a clearer GPS signal." :
         !fix ? @"Waiting for GPS before checking your route." :
         state.suspect ? @"Checking a possible detour." : @"Monitoring your route on this iPhone.";
     _motionInfo.text = lost ? @"Motion check paused · GPS unavailable" : _trip.motionSummary;
-    _map.alarm = state.alarm;
-    _map.position = fix; [_map setNeedsDisplay];
+}
+
+- (void)updateMap {
+    _map.alarm = _trip.status.alarm;
+    _map.position = _permissionLost ? nil : _trip.position; [_map setNeedsDisplay];
 }
 
 - (void)stopLog { [_trip stopRecording]; [_gps stopUpdatingHeading]; [self render]; }
@@ -462,12 +491,26 @@
         reply:^(BOOL success,NSError *error) {
         dispatch_async(dispatch_get_main_queue(),^{
             self->_auth = nil;
-            if (!success) { self->_notice = @"Authentication cancelled. Trip still active."; [self render]; return; }
+            if (!success) {
+                self->_notice = self->_unreadable ? @"Saved trip not cleared. Tracking remains unavailable." :
+                    @"Authentication cancelled. Trip still active.";
+                [self render]; return;
+            }
+            BOOL recording = self->_trip.recording;
+            NSString *previousWarning = self->_trip.warning;
             BOOL ended = self->_trip ? [self->_trip end] : [HSProtectedTrip discardUnreadable];
             if (!ended) { self->_notice = @"Could not clear the saved trip. Try again."; [self render]; return; }
             [self->_timer invalidate]; self->_timer = nil;
+            NSString *warning = self->_trip.warning;
             self->_trip = nil; self->_unreadable = NO;
+            UINavigationController *navigation = self.navigationController;
             [self changeMode];
+            if (recording && warning && ![warning isEqualToString:previousWarning]) {
+                UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Trip ended"
+                    message:warning preferredStyle:UIAlertControllerStyleAlert];
+                [alert addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
+                [navigation presentViewController:alert animated:YES completion:nil];
+            }
         });
     }];
 }

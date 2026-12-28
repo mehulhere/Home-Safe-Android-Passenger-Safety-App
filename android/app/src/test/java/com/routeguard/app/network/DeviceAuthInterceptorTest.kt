@@ -45,7 +45,7 @@ class DeviceAuthInterceptorTest {
 
     @Test
     fun `does not send device token to a different port on the API hostname`() {
-        val request = Request.Builder().url("https://$apiHost:8443/upload").build()
+        val request = Request.Builder().url("https://$apiHost:8443/api/v1/trips").build()
 
         val proceeded = intercept(request, token = "device-secret")
 

@@ -16,6 +16,7 @@ vi.mock("@/src/lib/env", () => ({ env: mocks.env }));
 
 import { GET, POST } from "./route";
 
+const tripId = "20000000-0000-4000-8000-000000000001";
 const body = {
   stage: "early_warning",
   idempotencyKey: "trip:early_warning",
@@ -33,11 +34,20 @@ describe("GET /trips/:tripId/alerts", () => {
     mocks.sql.mockReset();
   });
 
+  it("rejects malformed trip IDs before status lookup", async () => {
+    mocks.sql.mockResolvedValue([]);
+    const response = await GET(new NextRequest("https://test/alerts?idempotencyKey=trip%3Aemergency"),
+      { params: Promise.resolve({ tripId: "invalid" }) });
+    expect(response.status).toBe(400);
+    expect(mocks.sql).not.toHaveBeenCalled();
+  });
+
   it("exposes only job status to the owning device", async () => {
     mocks.sql.mockResolvedValue([{ status: "failed", message_body: "private" }]);
     const response = await lookup();
-    expect(mocks.owned).toHaveBeenCalledWith("trip", "device");
-    expect(mocks.sql.mock.calls[0].slice(1)).toEqual(["trip", "trip:emergency"]);
+    expect(mocks.owned).not.toHaveBeenCalled();
+    expect(mocks.sql).toHaveBeenCalledTimes(1);
+    expect(mocks.sql.mock.calls[0].slice(1)).toEqual(["trip:emergency", tripId, "device"]);
     expect(await response.json()).toEqual({ status: "failed" });
     expect(response.headers.get("cache-control")).toContain("no-store");
   });
@@ -45,8 +55,17 @@ describe("GET /trips/:tripId/alerts", () => {
   it("rejects missing keys and reports unknown jobs", async () => {
     expect((await GET(new NextRequest("https://test/alerts"), context())).status).toBe(400);
     expect(mocks.sql).not.toHaveBeenCalled();
+    mocks.sql.mockResolvedValue([{ status: null }]);
+    const response = await lookup();
+    expect(response.status).toBe(404);
+    expect(await response.json()).toEqual({ error: "Alert not found" });
+  });
+
+  it("hides jobs on missing or unowned trips", async () => {
     mocks.sql.mockResolvedValue([]);
-    expect((await lookup()).status).toBe(404);
+    const response = await lookup();
+    expect(response.status).toBe(404);
+    expect(await response.json()).toEqual({ error: "Trip not found" });
   });
 });
 
@@ -123,5 +142,5 @@ function request(value: unknown) {
 }
 
 function context() {
-  return { params: Promise.resolve({ tripId: "trip" }) };
+  return { params: Promise.resolve({ tripId }) };
 }

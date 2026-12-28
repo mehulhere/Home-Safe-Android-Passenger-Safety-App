@@ -24,8 +24,20 @@ class RouteGuardApplication : Application() {
         NotificationChannels.create(this)
         // Room and WorkManager commit independently. Recover even after a trip has ended.
         val dao = container.database.dao()
-        restoreUploads { dao.pendingEventIds().forEach { EventUploadWorker.enqueue(this, it) } }
-        restoreUploads { dao.pendingEvidenceIds().forEach { EvidenceUploadWorker.enqueue(this, it) } }
+        restoreUploads { enqueuePending(dao.pendingEventIds()) { EventUploadWorker.enqueue(this, it) } }
+        restoreUploads { enqueuePending(dao.pendingEvidenceIds()) { EvidenceUploadWorker.enqueue(this, it) } }
+    }
+
+    internal suspend fun enqueuePending(ids: List<String>, enqueue: suspend (String) -> Unit) {
+        for (id in ids) {
+            try {
+                enqueue(id)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                Log.w("HomeSafe", "Unable to restore a pending upload", error)
+            }
+        }
     }
 
     private fun restoreUploads(restore: suspend () -> Unit) {

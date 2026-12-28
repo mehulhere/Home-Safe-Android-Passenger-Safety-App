@@ -95,26 +95,34 @@ interface RouteGuardDao {
     suspend fun hasManualSosStatus(requestId: String): Boolean
 
     @Insert(onConflict = OnConflictStrategy.IGNORE)
-    suspend fun insertManualSosStatus(alert: ManualSosStatusEntity)
+    suspend fun insertManualSosStatus(alert: ManualSosStatusEntity): Long
 
-    @Query("update manual_sos_status set status = :status where requestId = :requestId and status in ('Pending', 'Queued')")
+    @Query("update manual_sos_status set status = :status where requestId = :requestId and status in ('Pending', 'Queued', 'EnqueueUnknown')")
     suspend fun updateManualSosStatus(requestId: String, status: String)
 
     @Query("""
-        update active_trips set manualSosActive = 1,
+        update active_trips set manualSosActive = manualSosActive OR :activate,
             queuedAlerts = (queuedAlerts & ~8) | (8 * exists(select 1 from manual_sos_status where tripId = :tripId and status in ('Pending', 'Queued'))),
             failedAlerts = (failedAlerts & ~8) | (8 * exists(select 1 from manual_sos_status where tripId = :tripId and status = 'Failed')),
-            unconfirmedAlerts = (unconfirmedAlerts & ~8) | (8 * exists(select 1 from manual_sos_status where tripId = :tripId and status = 'Unconfirmed')),
+            unconfirmedAlerts = (unconfirmedAlerts & ~8) | (8 * exists(select 1 from manual_sos_status where tripId = :tripId and status in ('Unconfirmed', 'EnqueueUnknown'))),
             unsupportedAlerts = (unsupportedAlerts & ~8) | (8 * exists(select 1 from manual_sos_status where tripId = :tripId and status = 'Unsupported'))
         where id = :tripId
     """)
-    suspend fun refreshManualSosStatus(tripId: String)
+    suspend fun refreshManualSosStatus(tripId: String, activate: Boolean)
 
     @Transaction
     suspend fun setManualSosStatus(alert: ManualSosStatusEntity) {
         insertManualSosStatus(alert)
         if (alert.status != "Pending") updateManualSosStatus(alert.requestId, alert.status)
-        refreshManualSosStatus(alert.tripId)
+        refreshManualSosStatus(alert.tripId, activate = true)
+    }
+
+    @Transaction
+    suspend fun recordManualEnqueueFailure(alert: ManualSosStatusEntity, activate: Boolean = false): Boolean {
+        // A worker may already have published a more authoritative status.
+        if (insertManualSosStatus(alert) == -1L) return false
+        refreshManualSosStatus(alert.tripId, activate = activate)
+        return true
     }
 
     @Query("update active_trips set endedAtEpochMillis = :endedAt, state = 'Ended' where id = :tripId and endedAtEpochMillis is null")

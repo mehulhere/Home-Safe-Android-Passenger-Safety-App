@@ -26,20 +26,50 @@ describe("rate limits", () => {
     expect(requestIp(new Request("https://test"))).toBe("unknown");
   });
 
-  it("compacts expired buckets when the bounded map reaches capacity", () => {
-    for (let index = 0; index < 100_000; index += 1) {
-      enforceRateLimit(`expired:${index}`, 1, 1, 0);
-    }
-    expect(() => enforceRateLimit("fresh", 1, 1_000, 2)).not.toThrow();
-  });
-
-  it("evicts the oldest live bucket when all capacity entries are still active", () => {
+  function fillLiveBuckets() {
     for (let index = 0; index < 100_000; index += 1) {
       enforceRateLimit(`live:${index}`, 1, 60_000, 0);
     }
+  }
 
+  it("keeps the oldest key limited when it retries at capacity", () => {
+    fillLiveBuckets();
+    expect(() => enforceRateLimit("live:0", 1, 60_000, 1)).toThrow("Rate limit exceeded");
+  });
+
+  it("keeps the oldest key limited when another live key retries at capacity", () => {
+    fillLiveBuckets();
+    expect(() => enforceRateLimit("live:1", 1, 60_000, 1)).toThrow("Rate limit exceeded");
+    expect(() => enforceRateLimit("live:0", 1, 60_000, 2)).toThrow("Rate limit exceeded");
+  });
+
+  it("reclaims expired buckets before evicting the oldest live key", () => {
+    enforceRateLimit("oldest", 1, 60_000, 0);
+    for (let index = 1; index < 100_000; index += 1) {
+      enforceRateLimit(`expired:${index}`, 1, 1, 0);
+    }
+
+    enforceRateLimit("fresh", 1, 1_000, 2);
+    const { routeGuardRateLimits } = globalThis as typeof globalThis & { routeGuardRateLimits: Map<string, unknown> };
+    expect(routeGuardRateLimits.size).toBeLessThan(100_000);
+    expect(() => enforceRateLimit("oldest", 1, 60_000, 2)).toThrow("Rate limit exceeded");
+  });
+
+  it("treats a renewed window as newer than still-live windows at eviction", () => {
+    enforceRateLimit("renewed", 1, 10, 0);
+    enforceRateLimit("older", 1, 60_000, 1);
+    enforceRateLimit("renewed", 1, 10, 10);
+    for (let i = 2; i < 100_000; i++) enforceRateLimit(`fill:${i}`, 1, 60_000, 11);
+    enforceRateLimit("newest", 1, 60_000, 12);
+    expect(() => enforceRateLimit("renewed", 1, 10, 13)).toThrow("Rate limit exceeded");
+    expect(() => enforceRateLimit("older", 1, 60_000, 13)).not.toThrow();
+  });
+
+  it("evicts the oldest live bucket when all capacity entries are still active", () => {
+    fillLiveBuckets();
     enforceRateLimit("newest", 1, 60_000, 1);
 
+    expect(() => enforceRateLimit("live:1", 1, 60_000, 1)).toThrow("Rate limit exceeded");
     expect(() => enforceRateLimit("live:0", 1, 60_000, 1)).not.toThrow();
   });
 });

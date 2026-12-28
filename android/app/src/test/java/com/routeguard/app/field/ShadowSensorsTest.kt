@@ -81,6 +81,7 @@ class ShadowSensorsTest {
         every { event.hasIsFullTracking() } returns false
         val sample = event.shadowEpoch(202L)
         assertThat(sample.elapsedNs).isEqualTo(101L)
+        assertThat(sample.clock?.timeNs).isEqualTo(1234567890123456789L)
         assertThat(sample.clock?.discontinuity).isEqualTo(7)
         assertThat(sample.measurements.single().rateMps).isEqualTo(-125.5)
         assertThat(sample.measurements.single().adrState).isEqualTo(5)

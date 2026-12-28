@@ -81,7 +81,7 @@ class FieldArchiveTest {
 
     @Test fun interruptedRunKeepsCompleteSamplesAndIsNeverAnAutomaticReference() {
         val ref = record()
-        val id = store.begin(ref, 1000, "Test phone", 35)
+        val id = store.begin(null, 1000, "Test phone", 35)
         store.append(id, fixes.take(4))
         File(directory, "$id/fixes.ndjson").appendText("{")
         val live = File(directory, "$id/live.ndjson")
@@ -90,8 +90,50 @@ class FieldArchiveTest {
         reopened.recover()
         assertThat(reopened.list().single { it.id == id }.interrupted).isTrue()
         assertThat(reopened.report(id).samples).isEqualTo(4)
+        org.junit.Assert.assertThrows(IllegalArgumentException::class.java) {
+            reopened.begin(id, 2000, "Test phone", 35)
+        }
         assertThat(live.readText()).isEqualTo("{}\n")
         assertThat(reopened.report(ref).samples).isEqualTo(49)
+    }
+
+    @Test fun malformedMetadataAndBrokenFixesDoNotBlockOtherRecoveries() {
+        val good = store.begin(null, 1, "Test", 35)
+        store.append(good, fixes.take(3))
+        val broken = store.begin(null, 2, "Test", 35)
+        File(directory, "$broken/fixes.ndjson").writeText("invalid\n")
+        val unreadable = store.begin(null, 3, "Test", 35)
+        File(directory, "$unreadable/meta.json").writeText("{")
+        store.recover()
+        val skipped = mutableListOf<String>()
+        val entries = store.list { skipped.add(it) }
+        assertThat(skipped).containsExactly(unreadable)
+        assertThat(entries.single { it.id == broken }.report).isNull()
+        assertThat(store.report(good).accepted).isEqualTo(3)
+        assertThat(store.report(record()).accepted).isEqualTo(49)
+        assertThat(File(directory, "$broken/fixes.ndjson").readText()).isEqualTo("invalid\n")
+    }
+
+    @Test fun markersAndSensorsSurviveWithoutGpsWhileEmptySessionsAreDiscarded() {
+        val marker = store.begin(null, 1, "Test", 35)
+        store.mark(marker, DriveMarker(500, DriveEvent.Turn))
+        store.finish(marker, 1000)
+        val sensor = store.begin(null, 2, "Test", 35)
+        File(store.shadowDirectory(sensor, 1), "sensors.ndjson").writeText("{}\n{")
+        store.begin(null, 3, "Test", 35)
+        store.recover()
+        assertThat(store.list().map { it.id }).containsExactly(marker, sensor)
+        assertThat(store.list().all { it.interrupted && it.report?.samples == 0 }).isTrue()
+        assertThat(store.list().single { it.id == marker }.markerCount).isEqualTo(1)
+        assertThat(store.replay(marker)).isEqualTo(store.report(marker))
+        val bytes = ByteArrayOutputStream()
+        store.export(bytes)
+        ZipInputStream(bytes.toByteArray().inputStream()).use { zip ->
+            val files = generateSequence { zip.nextEntry }.associate { it.name to String(zip.readBytes()) }
+            assertThat(files.getValue("$sensor/sensors.ndjson")).isEqualTo("{}\n")
+            assertThat(Json.decodeFromString<DriveMarker>(files.getValue("$marker/markers.ndjson")))
+                .isEqualTo(DriveMarker(500, DriveEvent.Turn))
+        }
     }
 
     @Test fun oldReferenceAndRepeatAreMigratedOnlyOnce() {

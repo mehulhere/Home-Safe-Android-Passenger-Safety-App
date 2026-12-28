@@ -37,11 +37,13 @@ class EmergencyCountryDetectorTest {
     fun simThenLocaleAreUsedWhenHigherPrioritySignalsAreMissing() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val telephony = context.getSystemService(TelephonyManager::class.java)
+        Locale.setDefault(Locale.US)
         shadowOf(telephony).setNetworkCountryIso("")
         shadowOf(telephony).setSimCountryIso("in")
         assertThat(EmergencyCountryDetector.suggestedCountry(context)).isEqualTo("IN")
 
         shadowOf(telephony).setSimCountryIso("")
+        assertThat(EmergencyCountryDetector.suggestedCountry(context)).isEqualTo("US")
         Locale.setDefault(Locale.Builder().setLanguage("en").setRegion("IN").build())
         assertThat(EmergencyCountryDetector.suggestedCountry(context)).isEqualTo("IN")
     }

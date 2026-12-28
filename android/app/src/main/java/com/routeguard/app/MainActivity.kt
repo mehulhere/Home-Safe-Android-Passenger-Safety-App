@@ -82,6 +82,7 @@ class MainActivity : FragmentActivity() {
                     saveSetup = viewModel::saveSetup,
                     editSafetySetup = viewModel::editSafetySetup,
                     cancelSafetySetupEdit = viewModel::cancelSafetySetupEdit,
+                    editDestination = viewModel::editDestination,
                     searchPlaces = viewModel::searchPlaces,
                     selectDestination = viewModel::selectDestination,
                     addWaypoint = viewModel::addWaypoint,

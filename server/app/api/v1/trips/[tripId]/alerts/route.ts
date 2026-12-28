@@ -31,13 +31,19 @@ export async function GET(request: NextRequest, context: { params: Promise<{ tri
   try {
     const device = await requireDevice(request);
     const { tripId } = await context.params;
+    z.string().uuid().parse(tripId);
     const key = schema.shape.idempotencyKey.parse(request.nextUrl.searchParams.get("idempotencyKey"));
-    await requireOwnedTrip(tripId, device.id);
-    const [job] = await sql<{ status: string }[]>`
-      select status from alert_jobs where trip_id = ${tripId} and idempotency_key = ${key}
+    const [trip] = await sql<{ status: string | null }[]>`
+      select (
+        select j.status from alert_jobs j
+        where j.trip_id = t.id and j.idempotency_key = ${key}
+      ) as status
+      from trips t
+      where t.id = ${tripId} and t.device_id = ${device.id}
     `;
-    if (!job) throw new AuthError("Alert not found", 404);
-    return NextResponse.json({ status: job.status }, { headers: { "Cache-Control": "no-store" } });
+    if (!trip) throw new AuthError("Trip not found", 404);
+    if (trip.status === null) throw new AuthError("Alert not found", 404);
+    return NextResponse.json({ status: trip.status }, { headers: { "Cache-Control": "no-store" } });
   } catch (error) {
     return handleRouteError(error);
   }

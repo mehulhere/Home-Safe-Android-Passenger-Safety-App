@@ -90,6 +90,7 @@ fun RouteGuardApp(
     saveSetup: (String, String, String, String) -> Unit,
     editSafetySetup: () -> Unit,
     cancelSafetySetupEdit: () -> Unit,
+    editDestination: () -> Unit,
     searchPlaces: (String) -> Unit,
     selectDestination: (PlaceDto) -> Unit,
     addWaypoint: (CoordinateDto) -> Unit,
@@ -128,6 +129,7 @@ fun RouteGuardApp(
         else -> PlannerScreen(
             planner = planner,
             chooseMode = chooseMode,
+            editDestination = editDestination,
             searchPlaces = searchPlaces,
             selectDestination = selectDestination,
             addWaypoint = addWaypoint,
@@ -239,6 +241,7 @@ private fun PermissionScreen(
 private fun PlannerScreen(
     planner: PlannerState,
     chooseMode: () -> Unit,
+    editDestination: () -> Unit,
     searchPlaces: (String) -> Unit,
     selectDestination: (PlaceDto) -> Unit,
     addWaypoint: (CoordinateDto) -> Unit,
@@ -254,7 +257,7 @@ private fun PlannerScreen(
         refreshOrigin()
         onPauseOrDispose { }
     }
-    var query by rememberSaveable { mutableStateOf("") }
+    var query by rememberSaveable { mutableStateOf(planner.destination?.displayName?.text.orEmpty()) }
     val origin = planner.origin
     val streets = rememberStreetMapState()
     val cameraState = rememberCameraPositionState {
@@ -284,7 +287,11 @@ private fun PlannerScreen(
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
                         value = query,
-                        onValueChange = { query = it },
+                        onValueChange = {
+                            if (it != query) editDestination()
+                            query = it
+                        },
+                        enabled = !planner.startingTrip,
                         label = { Text("Destination") },
                         singleLine = true,
                         modifier = Modifier.weight(1f),
@@ -293,7 +300,10 @@ private fun PlannerScreen(
                 }
                 if (planner.placeResults.isNotEmpty()) Column(Modifier.heightIn(max = 180.dp).verticalScroll(rememberScrollState())) {
                     planner.placeResults.forEach { place ->
-                        OutlinedButton(onClick = { selectDestination(place) }, modifier = Modifier.fillMaxWidth()) {
+                        OutlinedButton(onClick = {
+                            query = place.displayName.text
+                            selectDestination(place)
+                        }, modifier = Modifier.fillMaxWidth()) {
                             Column(Modifier.fillMaxWidth()) {
                                 Text(place.displayName.text, fontWeight = FontWeight.SemiBold)
                                 Text(place.formattedAddress, style = MaterialTheme.typography.bodySmall)

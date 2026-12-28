@@ -1,5 +1,6 @@
 package com.routeguard.app.field
 
+import java.util.TreeMap
 import kotlin.math.*
 import kotlinx.serialization.Serializable
 
@@ -26,7 +27,7 @@ internal data class ShadowSolution(
  */
 internal class ShadowGnss(private val start: Long) {
     private val orbit = ShadowOrbit()
-    private var anchor: FieldReading? = null
+    private val anchors = TreeMap<Long, FieldReading>()
     private var altitude: Pair<Long, Double>? = null
     private data class Signal(
         val position: DoubleArray, val clock: Double, val rate: Double, val sigma: Double,
@@ -37,7 +38,10 @@ internal class ShadowGnss(private val start: Long) {
     private var lastClock = -1
 
     fun anchor(fix: FieldReading) {
-        if (fix.accuracyMetres in 0.0..50.0 && fix.measuredMs > (anchor?.measuredMs ?: -1)) anchor = fix
+        if (fix.accuracyMetres !in 0.0..50.0 || fix.measuredMs < 0) return
+        anchors.putIfAbsent(fix.measuredMs, fix)
+        // Bound storage even when raw epochs never arrive.
+        if (anchors.size > 768) anchors.pollFirstEntry()
     }
 
     fun observe(s: ShadowSample): ShadowSolution? {
@@ -53,7 +57,7 @@ internal class ShadowGnss(private val start: Long) {
         previous = emptyMap()
         lastTime = s.elapsedNs
         lastClock = clock.discontinuity
-        val fix = anchor
+        val fix = anchors.floorEntry(now)?.value
         fun unavailable(reason: String) = ShadowSolution(now, received, 0, 0, null, null, reason)
         if (clock.elapsedNs == null || (clock.elapsedUncertaintyNs ?: 0.0) > 50e6) return unavailable("epoch_time")
         if (fix == null || now - fix.measuredMs !in 0..5_000) return unavailable("anchor")

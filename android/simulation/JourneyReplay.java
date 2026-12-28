@@ -41,7 +41,7 @@ public final class JourneyReplay {
             GeoPoint a = points.get(i-1), b = points.get(i);
             double f = (d - metres[i-1]) / (metres[i] - metres[i-1]);
             return new GeoPoint(a.getLatitude() + f*(b.getLatitude()-a.getLatitude()),
-                                a.getLongitude() + f*(b.getLongitude()-a.getLongitude()));
+                                wrap(a.getLongitude() + f*wrap(b.getLongitude()-a.getLongitude())));
         }
         // Quantize the expected line to encoded-polyline precision, leaving true motion unrounded.
         List<GeoPoint> plan() {
@@ -61,9 +61,13 @@ public final class JourneyReplay {
         }
     }
 
+    static double wrap(double longitude) {
+        return longitude > 180 ? longitude - 360 : longitude < -180 ? longitude + 360 : longitude;
+    }
+
     static GeoPoint offset(GeoPoint p, double east, double north) {
         return new GeoPoint(p.getLatitude()+north/DEG,
-                            p.getLongitude()+east/(DEG*Math.cos(Math.toRadians(p.getLatitude()))));
+                            wrap(p.getLongitude()+east/(DEG*Math.cos(Math.toRadians(p.getLatitude())))));
     }
 
     static class Outcome {
@@ -82,6 +86,12 @@ public final class JourneyReplay {
                 case AnnounceVehicleStopped -> { if (stopped < 0) stopped = ms; }
                 default -> {}
             }
+        }
+        void validateStages(String id) {
+            // A catch-up tick can emit the warning and emergency together.
+            if ((warning >= 0 && (alarm < 0 || warning < alarm)) || emergency != dialer ||
+                (emergency >= 0 && (warning < 0 || warning > emergency || emergency-alarm < 25000)))
+                throw new IllegalStateException("Stage order "+id);
         }
         void groundTruth(double distance, int now) {
             if (distance <= 80) { outsideSince = -1; return; }
@@ -128,12 +138,12 @@ public final class JourneyReplay {
             if (t >= nextTraffic*1000) {
                 boolean stop = desired > 0 && traffic.nextDouble()<.33;
                 desired = stop ? 0 : cruise*(.42+traffic.nextDouble()*.92);
-                nextTraffic = t/1000 + (stop ? 8+traffic.nextInt(54) : 22+traffic.nextInt(68));
+                nextTraffic = t/1000 + (stop ? 8+traffic.nextInt(54) : 22+traffic.nextInt(46));
             }
             if (start < 0 && d >= triggeredAt) {
                 start = t; startD = d; pivot = path.at(d);
                 GeoPoint ahead = path.at(d+12);
-                double x = (ahead.getLongitude()-pivot.getLongitude())*Math.cos(Math.toRadians(pivot.getLatitude()));
+                double x = wrap(ahead.getLongitude()-pivot.getLongitude())*Math.cos(Math.toRadians(pivot.getLatitude()));
                 double y = ahead.getLatitude()-pivot.getLatitude();
                 double n = Math.hypot(x,y);
                 if (n>0) { nx = -y/n; ny = x/n; }
@@ -163,7 +173,7 @@ public final class JourneyReplay {
                 if (elapsed>=0 && parallel) {
                     double delta = Math.min(20, elapsed*.002);
                     GeoPoint a = path.at(d-8), b = path.at(d+8);
-                    double x = (b.getLongitude()-a.getLongitude())*Math.cos(Math.toRadians(p.getLatitude()));
+                    double x = wrap(b.getLongitude()-a.getLongitude())*Math.cos(Math.toRadians(p.getLatitude()));
                     double y = b.getLatitude()-a.getLatitude();
                     double n = Math.hypot(x,y);
                     if (n>0) p = offset(p,-y*delta/n,x*delta/n);
@@ -201,8 +211,7 @@ public final class JourneyReplay {
             }
         }
         if (t >= LIMIT*1000 || start<0 || out.accepted==0) throw new IllegalStateException("Incomplete replay "+id);
-        if ((out.alarm<0 && (out.warning>=0 || out.emergency>=0)) || out.emergency!=out.dialer ||
-            (out.emergency>=0 && out.emergency-out.alarm<25000)) throw new IllegalStateException("Stage order "+id);
+        out.validateStages(id);
         return String.join(",",id,scenario,""+seed,""+Math.round(path.length()),""+t,""+out.accepted,""+out.rejected,
             ""+out.losses,""+out.suspicious,""+start,""+out.sustained,""+out.alarm,""+out.warning,
             ""+out.emergency,""+out.stopped,""+accuracy,""+cruise);
@@ -211,11 +220,23 @@ public final class JourneyReplay {
     public static void main(String[] args) throws Exception {
         int threads = args.length>2 ? Integer.parseInt(args[2]) : 5;
         boolean sensitivity = args.length > 3 && args[3].equals("sensitivity");
+        Path result = Path.of(args[1]).toAbsolutePath();
+        Path temp = Files.createTempFile(result.getParent(), ".journey-", ".csv");
+        try {
+            replay(Path.of(args[0]), temp, threads, sensitivity);
+            Files.move(temp, result, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+        } finally {
+            Files.deleteIfExists(temp);
+        }
+    }
+
+    private static void replay(Path pack, Path output, int threads, boolean sensitivity) throws Exception {
         var workers = Executors.newFixedThreadPool(threads);
-        try (var in = new DataInputStream(new BufferedInputStream(new GZIPInputStream(Files.newInputStream(Path.of(args[0])))));
-             var writer = Files.newBufferedWriter(Path.of(args[1]))) {
+        try (var in = new DataInputStream(new BufferedInputStream(new GZIPInputStream(Files.newInputStream(pack))));
+             var writer = Files.newBufferedWriter(output)) {
             if (in.readInt()!=0x48534a31) throw new IOException("Bad input");
             int routes=in.readInt();
+            if (routes < 0) throw new IOException("Invalid route count");
             writer.write("id,scenario,seed,metres,ms,accepted,rejected,losses,suspicions,injection_ms,sustained80_ms,alarm_ms,warning_ms,emergency_ms,stop_ms,accuracy_m,cruise_mps\n");
             var jobs = new ArrayDeque<Future<String>>();
             for (int i=0;i<routes;i++) {

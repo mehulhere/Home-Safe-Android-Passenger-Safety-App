@@ -31,11 +31,11 @@ class Protection(unittest.TestCase):
                                                alarm=False, stopped=False, seconds=0, recording=False)))
 
     def test_mode_navigation(self):
-        log = self.launch("dump; tapid safety-mode; wait .4; tapid search; wait .3; dump; "
+        log = self.launch("tapid safety-mode; wait .4; tapid search; wait .3; dump; "
                           "tapid safety-modes; tapid recorder-mode; wait .3; dump; tapid recorder-modes")
         self.assertIn("Enter at least two letters", log)
         self.assertIn("Allow trip recording", log)
-        self.assertGreaterEqual(log.count("id=safety-mode"), 2)
+        self.assertRegex(log.rpartition("Allow trip recording")[2], r"\bid=safety-mode(?=\s|$)")
         self.assertFalse(self.active.exists())
 
     def test_unreadable_trip_blocks_mode_switch(self):
@@ -44,6 +44,25 @@ class Protection(unittest.TestCase):
         log = self.launch("wait .3")
         self.assertIn("Tracking unavailable", log)
         self.assertNotIn("id=recorder-mode", log)
+
+    def test_cancel_clearing_unreadable_trip(self):
+        self.seed()
+        self.active.write_text("broken")
+        log = self.launch("biometry enrolled on; wait .3; tapid end; wait .5; tapid alert-OK; wait .5; tapid alert-Cancel; wait .6")
+        self.assertIn("Saved trip not cleared", log)
+        self.assertNotIn("Trip still active", log)
+        self.assertEqual(self.active.read_text(), "broken")
+
+    def test_stopped_trip_without_gps(self):
+        self.seed()
+        state = json.loads(self.active.read_text())
+        state.update(alarm=True, stopped=True, seconds=20)
+        self.active.write_text(json.dumps(state))
+        log = self.launch("wait 11", location="none")
+        self.assertIn("GPS unavailable", log)
+        self.assertIn("Current movement is unknown", log)
+        self.assertNotIn("Vehicle stopped", log)
+        self.assertTrue(json.loads(self.active.read_text())["stopped"])
 
     def test_revoke_location(self):
         self.seed()

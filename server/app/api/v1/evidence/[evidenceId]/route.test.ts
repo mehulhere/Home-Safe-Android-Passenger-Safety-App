@@ -15,6 +15,14 @@ describe("DELETE /evidence/:evidenceId", () => {
     mocks.deleteObject.mockReset().mockResolvedValue(undefined);
   });
 
+  it("rejects malformed evidence IDs before querying or deleting", async () => {
+    mocks.sql.mockResolvedValue([]);
+    const response = await DELETE(request(), { params: Promise.resolve({ evidenceId: "invalid" }) });
+    expect(response.status).toBe(400);
+    expect(mocks.sql).not.toHaveBeenCalled();
+    expect(mocks.deleteObject).not.toHaveBeenCalled();
+  });
+
   it("deletes an owned object before deleting its database record", async () => {
     mocks.sql.mockResolvedValueOnce([{ object_key: "trips/trip/photo.jpg" }]).mockResolvedValueOnce([]);
     const response = await DELETE(request(), context());
@@ -46,5 +54,5 @@ function request() {
 }
 
 function context() {
-  return { params: Promise.resolve({ evidenceId: "evidence" }) };
+  return { params: Promise.resolve({ evidenceId: "20000000-0000-4000-8000-000000000002" }) };
 }

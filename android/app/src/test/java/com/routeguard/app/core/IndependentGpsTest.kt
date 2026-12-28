@@ -38,7 +38,26 @@ class IndependentGpsTest {
         assertThat(contacts.stage(machine.snapshot.state)).isNull()
     }
 
-    @Test fun primaryAlarmsAreNeverHeldAndStaleResultsCannotTrigger() {
+    @Test fun otherwiseQualifyingSparseAlarmExpiresAfterThreeSeconds() {
+        for (delay in listOf(3000L, 3001L)) {
+            val machine = SafetyStateMachine(road)
+            val sparse = IndependentGps(road)
+            for (i in 0..13) {
+                val time = i * 3000L
+                if (i > 0) {
+                    val extra = fix(time - 400, 0.0)
+                    machine.accept(extra)
+                    sparse.observe(machine, extra, time - 350)
+                }
+                val current = fix(time, 20.0)
+                assertThat(machine.accept(current).state.isIncident).isFalse()
+                sparse.observe(machine, current, time + if (i == 13) delay else 50L)
+            }
+            assertThat(machine.snapshot.state.isIncident).isEqualTo(delay == 3000L)
+        }
+    }
+
+    @Test fun primaryAlarmsAreNeverHeldAndCopiedFixesCannotTrigger() {
         val machine = SafetyStateMachine(road)
         val sparse = IndependentGps(road)
         for (i in 0..25) {

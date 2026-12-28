@@ -8,6 +8,7 @@ import androidx.core.app.NotificationCompat
 import androidx.work.CoroutineWorker
 import androidx.work.Data
 import androidx.work.ExistingWorkPolicy
+import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import androidx.work.await
@@ -18,10 +19,12 @@ import com.routeguard.app.alerts.NotificationChannels
 import com.routeguard.app.core.LocationFix
 import com.routeguard.app.data.ActiveTripEntity
 import com.routeguard.app.data.ManualSosStatusEntity
+import com.routeguard.app.data.requiresSosConfirmation
 import com.routeguard.app.network.enqueueNetworkWork
 import com.routeguard.app.network.networkWorkRequest
 import com.routeguard.app.repository.alertIdempotencyKey
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
@@ -91,33 +94,10 @@ class AlertDeliveryWorker(
         val dao = container.database.dao()
         if (requestId == null) dao.setAlertStatus(tripId, alertFlag(stage, manual), status.name)
         else dao.setManualSosStatus(ManualSosStatusEntity(requestId, tripId, status.name))
-        val notifications = applicationContext.getSystemService(NotificationManager::class.java)
-        val notificationTag = workName(tripId, stage, manual, requestId)
-        if (status == DeliveryStatus.Failed || status == DeliveryStatus.Unconfirmed) {
-            val openApp = PendingIntent.getActivity(
-                applicationContext, 0, Intent(applicationContext, MainActivity::class.java),
-                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-            )
-            notifications.notify(
-                notificationTag, DeliveryFailureNotificationId,
-                NotificationCompat.Builder(applicationContext, NotificationChannels.AlarmChannelId)
-                    .setSmallIcon(android.R.drawable.ic_dialog_alert)
-                    .setContentTitle(
-                        if (status == DeliveryStatus.Failed) "Home Safe alert delivery failed"
-                        else "Home Safe alert delivery unconfirmed",
-                    )
-                    .setContentText("Call for help if needed.")
-                    .setContentIntent(openApp)
-                    .setAutoCancel(true)
-                    .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
-                    .build(),
-            )
-        } else {
-            notifications.cancel(notificationTag, DeliveryFailureNotificationId)
-        }
+        notifyStatus(applicationContext, workName(tripId, stage, manual, requestId), status)
     }
 
-    private enum class DeliveryStatus { Pending, Queued, Sent, Failed, Unconfirmed, Unsupported, Skipped }
+    private enum class DeliveryStatus { Queued, Sent, Failed, Unconfirmed, Unsupported, Skipped }
 
     companion object {
         const val TripIdKey = "trip_id"
@@ -133,6 +113,32 @@ class AlertDeliveryWorker(
         private const val MaxSubmitRetries = 8
         private const val MaxStatusRetries = 5
         private val manualSosMutex = Mutex()
+
+        private fun notifyStatus(applicationContext: Context, notificationTag: String, status: DeliveryStatus) {
+            val notifications = applicationContext.getSystemService(NotificationManager::class.java)
+            if (status == DeliveryStatus.Failed || status == DeliveryStatus.Unconfirmed) {
+                val openApp = PendingIntent.getActivity(
+                    applicationContext, 0, Intent(applicationContext, MainActivity::class.java),
+                    PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+                )
+                notifications.notify(
+                    notificationTag, DeliveryFailureNotificationId,
+                    NotificationCompat.Builder(applicationContext, NotificationChannels.AlarmChannelId)
+                        .setSmallIcon(android.R.drawable.ic_dialog_alert)
+                        .setContentTitle(
+                            if (status == DeliveryStatus.Failed) "Home Safe alert delivery failed"
+                            else "Home Safe alert delivery unconfirmed",
+                        )
+                        .setContentText("Call for help if needed.")
+                        .setContentIntent(openApp)
+                        .setAutoCancel(true)
+                        .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+                        .build(),
+                )
+            } else {
+                notifications.cancel(notificationTag, DeliveryFailureNotificationId)
+            }
+        }
 
         internal fun workName(tripId: String, stage: String, manual: Boolean, requestId: String? = null) =
             "alert-$tripId-$stage" + if (manual) "-manual" + (requestId?.let { "-$it" } ?: "") else "-automatic"
@@ -150,7 +156,7 @@ class AlertDeliveryWorker(
             )
         }
 
-        internal fun enqueue(
+        internal suspend fun enqueue(
             context: Context,
             tripId: String,
             stage: String,
@@ -159,7 +165,7 @@ class AlertDeliveryWorker(
             locationAtMillis: Long? = null,
         ) {
             val input = submissionInput(tripId, stage, latitude, longitude, false, locationAtMillis, null)
-            context.enqueueNetworkWork<AlertDeliveryWorker>(workName(tripId, stage, false), input)
+            context.enqueueNetworkWork<AlertDeliveryWorker>(workName(tripId, stage, false), input).await()
         }
 
         internal suspend fun enqueueManualSos(
@@ -172,7 +178,7 @@ class AlertDeliveryWorker(
             val application = context.applicationContext as RouteGuardApplication
             val dao = application.container.database.dao()
             val trip = dao.getActiveTrip()?.takeIf { it.id == tripId } ?: return@withLock false
-            if ((trip.manualSosActive && !repeatConfirmed) || dao.hasManualSosStatus(requestId)) return@withLock false
+            if ((trip.requiresSosConfirmation && !repeatConfirmed) || dao.hasManualSosStatus(requestId)) return@withLock false
 
             val stage = "emergency"
             val submission = submissionInput(
@@ -183,12 +189,46 @@ class AlertDeliveryWorker(
             val status = workDataOf(
                 TripIdKey to tripId, StageKey to stage, ManualKey to true, SosRequestIdKey to requestId, StatusCheckKey to true,
             )
-            WorkManager.getInstance(application)
-                .beginUniqueWork(workName(tripId, stage, true, requestId), ExistingWorkPolicy.KEEP, networkWorkRequest<AlertDeliveryWorker>(submission))
-                .then(networkWorkRequest<AlertDeliveryWorker>(status))
-                .enqueue().await()
-            dao.setManualSosStatus(ManualSosStatusEntity(requestId, tripId, DeliveryStatus.Pending.name))
-            true
+            val name = workName(tripId, stage, true, requestId)
+            var probe: suspend () -> Boolean? = { false }
+            enqueueManualOnce(
+                enqueue = {
+                    val work = WorkManager.getInstance(application)
+                    val request = networkWorkRequest<AlertDeliveryWorker>(submission)
+                    val chain = work.beginUniqueWork(name, ExistingWorkPolicy.KEEP, request)
+                        .then(networkWorkRequest<AlertDeliveryWorker>(status))
+                    probe = {
+                        val infos = work.getWorkInfosForUniqueWorkFlow(name).first()
+                        // KEEP may expose another submission or just a status check.
+                        when (infos.firstOrNull { it.id == request.id }?.state) {
+                            WorkInfo.State.ENQUEUED, WorkInfo.State.RUNNING, WorkInfo.State.SUCCEEDED -> true
+                            null -> if (infos.isEmpty()) false else null
+                            else -> null
+                        }
+                    }
+                    chain.enqueue().await()
+                },
+                hasWork = { probe() },
+                record = { outcome ->
+                    val alert = ManualSosStatusEntity(requestId, tripId, outcome.status)
+                    if (outcome == ManualEnqueue.Pending) {
+                        dao.setManualSosStatus(alert)
+                    } else {
+                        val inserted = try {
+                            dao.recordManualEnqueueFailure(alert, activate = outcome.activate)
+                        } catch (error: CancellationException) {
+                            throw error
+                        } catch (_: Exception) {
+                            // Still warn the passenger when Room is unavailable.
+                            true
+                        }
+                        if (inserted) {
+                            val failure = if (outcome == ManualEnqueue.Failed) DeliveryStatus.Failed else DeliveryStatus.Unconfirmed
+                            notifyStatus(application, name, failure)
+                        }
+                    }
+                },
+            )
         }
 
         private fun submissionInput(

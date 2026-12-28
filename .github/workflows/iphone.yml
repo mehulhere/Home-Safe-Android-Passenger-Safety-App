@@ -50,6 +50,7 @@ jobs:
         with:
           name: HomeSafe-iPhone
           path: HomeSafe-unsigned.ipa
+          compression-level: 0
           if-no-files-found: error
           retention-days: 1
 

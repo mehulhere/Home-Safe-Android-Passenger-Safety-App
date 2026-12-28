@@ -24,7 +24,12 @@ def report(archive):
             if prefix + file in names:
                 with BufferedReader(archive.open(prefix + file)) as data:
                     for line in data:
-                        yield json.loads(line)
+                        try:
+                            yield json.loads(line)
+                        except (json.JSONDecodeError, UnicodeDecodeError):
+                            issue = f"invalid {file} row"
+                            if issue not in issues:
+                                issues.append(issue)
 
         issues = []
         if meta.get("emulatorHint"):
@@ -33,6 +38,11 @@ def report(archive):
             issues.append("device unverified")
         if meta.get("interrupted"):
             issues.append("interrupted")
+        if meta.get("platform") == "iOS":
+            required = ["fixes.ndjson", "markers.ndjson"]
+            if meta.get("highFidelity"):
+                required.append("sensors.ndjson")
+            issues.extend("missing " + file for file in required if prefix + file not in names)
         if meta.get("label", "Unknown") in ("Unknown", "Invalid"):
             issues.append("no usable route label")
         if meta.get("referenceId") and meta["referenceId"] + "/meta.json" not in names:
@@ -47,7 +57,7 @@ def report(archive):
             measured = fix["measuredMs"]
             if fix.get("mock"):
                 has_mock = True
-            bad_gps_clock = bad_gps_clock or measured > fix["receivedMs"]
+            bad_gps_clock = bad_gps_clock or not 0 <= measured <= fix["receivedMs"]
             if previous_ms is not None:
                 intervals.append(measured - previous_ms)
             previous_ms = measured

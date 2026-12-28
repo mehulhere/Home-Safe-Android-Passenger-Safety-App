@@ -50,10 +50,18 @@ class FieldTraceTest {
             reading(5_000, 3).copy(receivedMs = 16_000),
             reading(21_000, 4),
         ))
-        val report = trace.replay()
+        val report = trace.replay(reference.readings.map { it.fix().point })
         assertThat(report.samples).isEqualTo(5)
         assertThat(report.accepted).isEqualTo(2)
         assertThat(report.outages).isEqualTo(1)
+        assertThat(report.alarmMs).isNull()
+    }
+
+    @Test fun gapBetweenOffRouteFixesRestartsSuspicionEvenWithNoInterveningFix() {
+        val readings = listOf(0L, 1000L, 7000L).map { reading(it, 0).copy(latitude = .001, speedMetresPerSecond = 8.0) }
+        val report = FieldTrace(7100, readings).replay(reference.readings.map { it.fix().point })
+        assertThat(report.accepted).isEqualTo(3)
+        assertThat(report.suspicions).isEqualTo(2)
         assertThat(report.alarmMs).isNull()
     }
 

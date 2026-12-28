@@ -40,17 +40,17 @@ class RouteGuardDaoTest {
         assertThat(dao.getSettings()).isNull()
         val original = settings("Asha")
         val replacement = settings("Anika")
-        dao.saveSetup(original, contact("z", "Zara", "+919000000001"))
+        dao.saveSetup(original, contact("a", "Zara", "+919000000001"))
         dao.saveSettings(replacement)
-        dao.saveContact(contact("a", "Aman", "+919000000002"))
+        dao.saveContact(contact("z", "Aman", "+919000000002"))
 
         assertThat(dao.observeSettings().first()).isEqualTo(replacement)
         assertThat(dao.getSettings()).isEqualTo(replacement)
         assertThat(dao.observeContacts().first().map { it.displayName }).containsExactly("Aman", "Zara").inOrder()
-        assertThat(dao.getContacts().map { it.id }).containsExactly("a", "z").inOrder()
+        assertThat(dao.getContacts().map { it.id }).containsExactly("z", "a").inOrder()
 
-        dao.deleteContact("a")
-        assertThat(dao.getContacts().map { it.id }).containsExactly("z")
+        dao.deleteContact("z")
+        assertThat(dao.getContacts().map { it.id }).containsExactly("a")
     }
 
     @Test

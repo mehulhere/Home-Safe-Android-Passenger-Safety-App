@@ -42,6 +42,35 @@ class RouteProgressTest {
     }
 
     @Test
+    fun skippedFixDoesNotRepeatDirectionOrReplaceTheSampledHistory() {
+        for (kind in listOf(TravelEvidence.Backtracking, TravelEvidence.Parallel)) {
+            val trip = Trip()
+            val reverse = kind == TravelEvidence.Backtracking
+            fun east(i: Int) = if (reverse) 1500.0 - 28 * i else 100.0 + 28 * i
+            val north = if (reverse) 0.0 else 22.0
+            for (i in 0..13) trip.step(east(i), north)
+            assertThat(trip.progress.evidence).isEqualTo(kind)
+            assertThat(trip.step(east(13) + 45, -north, interval = 1_000)).isFalse()
+            assertThat(trip.progress.evidence).isEqualTo(TravelEvidence.None)
+            assertThat(trip.step(east(14), north, interval = 1_500)).isTrue()
+            assertThat(trip.progress.evidence).isEqualTo(kind)
+        }
+    }
+
+    @Test
+    fun consistentOneSecondFixesStillSupportContactEvidenceInsideTheCorridor() {
+        for (reverse in listOf(true, false)) {
+            val machine = SafetyStateMachine(line)
+            val policy = AutomaticContactPolicy()
+            for (second in 1..91) {
+                val position = if (reverse) point(1200.0 - 8 * second) else point(8.0 * second, 22.0)
+                policy.observe(machine.accept(LocationFix(position, second * 1_000L, 8.0, 8.0, 0)))
+            }
+            assertThat(policy.eligible).isTrue()
+        }
+    }
+
+    @Test
     fun briefReversalAndJitterWhileStationaryAreInsufficient() {
         val trip = Trip()
         repeat(4) { assertThat(trip.step(500.0 - 20 * it)).isFalse() }

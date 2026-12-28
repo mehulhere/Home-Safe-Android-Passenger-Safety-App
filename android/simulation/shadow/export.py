@@ -21,13 +21,16 @@ ASSET = Path(__file__).resolve().parents[2] / "app/src/main/assets/shadow/witnes
 
 
 def encode(model, width, iterations):
-    assert model.n_features_in_ == width and len(model._predictors) == iterations
+    if model.n_features_in_ != width or len(model._predictors) != iterations:
+        raise ValueError("Unexpected model dimensions")
     data = bytearray(struct.pack(">d", model._baseline_prediction.item()))
     for tree, in model._predictors:
-        assert 1 <= len(tree.nodes) <= 23
+        if not 1 <= len(tree.nodes) <= 23:
+            raise ValueError("Invalid tree size")
         data.extend(struct.pack(">B", len(tree.nodes)))
         for n in tree.nodes:
-            assert not n["is_categorical"]
+            if n["is_categorical"]:
+                raise ValueError("Categorical split unsupported")
             if n["is_leaf"]:
                 data.extend(struct.pack(">Bd", 255, n["value"]))
             else:
@@ -58,7 +61,8 @@ def predict(blob, x, iterations):
                     val[2] = np.maximum(a[2], b[2])
                 nodes[i] = val
         z += nodes[0]
-    assert not f.read()
+    if f.read():
+        raise ValueError("Trailing tree data")
     return z
 
 
@@ -71,7 +75,8 @@ def main():
               (line.split() for line in (args.study / manifest).read_text().splitlines())}
     with np.load(args.study / "witness/first.npz") as pack:
         x = pack["X"][:4096]
-    assert np.isfinite(x).all()
+    if not np.isfinite(x).all():
+        raise ValueError("Non-finite study input")
     blob = bytearray(b"HSW2")
     expected = []
     fixture = np.array([np.zeros(92), np.maximum(0, np.arange(92) - 16) / 32], dtype="f4")
@@ -79,7 +84,8 @@ def main():
         def load(key):
             name = f"{key}/{fold}.joblib"
             path = args.study / name
-            assert hashlib.sha256(path.read_bytes()).hexdigest() == hashes[name]
+            if hashlib.sha256(path.read_bytes()).hexdigest() != hashes[name]:
+                raise ValueError("Unexpected model digest")
             return joblib.load(path)
 
         motion, joint = load("fit")
@@ -91,13 +97,15 @@ def main():
             full, lower, upper = predict(encoded, inputs, iterations)
             reference = model.decision_function(inputs)
             np.testing.assert_allclose(full, reference, atol=1e-12, rtol=0)
-            assert np.all((lower <= reference + 1e-12) & (upper >= reference - 1e-12))
+            if not np.all((lower <= reference + 1e-12) & (upper >= reference - 1e-12)):
+                raise ValueError("Model outside predicted bounds")
             checks.append([lower[:2], upper[:2]])
             blob.extend(encoded)
         expected.append(checks)
     if args.write:
         ASSET.write_bytes(blob)
-    assert ASSET.read_bytes() == blob
+    if ASSET.read_bytes() != blob:
+        raise ValueError("Witness asset mismatch")
     print(f"{len(x)} rows x 9 folds x 3 models verified. {len(blob)} bytes. sha256 {hashlib.sha256(blob).hexdigest()}")
     print("Synthetic margin bounds", np.mean(expected, axis=0).tolist())
 

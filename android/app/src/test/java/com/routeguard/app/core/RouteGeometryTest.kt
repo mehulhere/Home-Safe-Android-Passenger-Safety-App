@@ -59,7 +59,8 @@ class RouteGeometryTest {
         val route = listOf(GeoPoint(10.0, 20.0), GeoPoint(10.0, 20.0))
         val point = GeoPoint(10.001, 20.0)
 
-        assertThat(RouteGeometry.distanceToPolylineMetres(point, route)).isGreaterThan(100.0)
+        assertThat(RouteGeometry.distanceToPolylineMetres(point, route))
+            .isWithin(.001).of(RouteGeometry.haversineMetres(point, route.first()))
     }
 
     @Test

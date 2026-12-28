@@ -104,18 +104,27 @@ class SafetyAlertController(private val context: Context) : TextToSpeech.OnInitL
         audioManager.abandonAudioFocusRequest(audioFocusRequest)
     }
 
-    fun notification(state: String, alarm: Boolean, emergencyNumber: String, tripId: String, manualSosActive: Boolean, contactAlerts: Boolean) =
+    fun notification(
+        state: String,
+        alarm: Boolean,
+        emergencyNumber: String,
+        tripId: String,
+        manualSosActive: Boolean,
+        contactAlerts: Boolean,
+        title: String = if (alarm) "Home Safe safety alarm" else "Home Safe protection active",
+        recordingOnly: Boolean = false,
+    ) =
         NotificationCompat.Builder(
             context,
             if (alarm) NotificationChannels.AlarmChannelId else NotificationChannels.TrackingChannelId,
         )
             .setSmallIcon(android.R.drawable.ic_secure)
-            .setContentTitle(if (alarm) "Home Safe safety alarm" else "Home Safe protection active")
+            .setContentTitle(title)
             .setContentText(state)
             .setStyle(NotificationCompat.BigTextStyle().bigText(state))
             .setContentIntent(activityPendingIntent())
             .setOngoing(true)
-            .setOnlyAlertOnce(!alarm)
+            .setOnlyAlertOnce(!alarm || recordingOnly)
             .setCategory(if (alarm) NotificationCompat.CATEGORY_ALARM else NotificationCompat.CATEGORY_SERVICE)
             .setPriority(if (alarm) NotificationCompat.PRIORITY_MAX else NotificationCompat.PRIORITY_LOW)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)

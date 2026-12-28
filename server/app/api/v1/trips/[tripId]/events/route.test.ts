@@ -46,7 +46,8 @@ describe("POST /trips/:tripId/events", () => {
     expect((await POST(request({ ...body, speedMetresPerSecond: null, batteryPercent: null }), context())).status).toBe(202);
     const { speedMetresPerSecond, batteryPercent, ...withoutReadings } = body;
     expect((await POST(request(withoutReadings), context())).status).toBe(202);
-    expect(mocks.sql.mock.calls[1].slice(1)).toEqual(expect.arrayContaining([null]));
+    expect(mocks.sql.mock.calls[0].slice(8, 10)).toEqual([null, null]);
+    expect(mocks.sql.mock.calls[1].slice(8, 10)).toEqual([null, null]);
   });
 
   it("rejects invalid telemetry before database writes", async () => {

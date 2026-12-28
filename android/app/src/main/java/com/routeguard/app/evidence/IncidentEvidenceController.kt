@@ -16,7 +16,9 @@ import com.routeguard.app.data.RouteGuardDao
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
 import java.io.File
 import java.util.UUID
@@ -115,10 +117,12 @@ class IncidentEvidenceController(
         try {
             val now = android.os.SystemClock.elapsedRealtime()
             if (generation != captureGeneration || activeTripId == null || !capturePolicy.shouldAnalyze(now, emergencyMode)) return
+            val capturedAt = System.currentTimeMillis()
+            val point = latestPoint
             val bitmap = image.toBitmap().rotate(image.imageInfo.rotationDegrees)
             val personDetector = detector ?: PersonDetector(context).also { detector = it }
             val photo = personDetector.capture(bitmap) ?: return
-            queueEvidence(photo, generation)
+            if (point != null && generation == captureGeneration) queueEvidence(photo, generation, capturedAt, point)
         } catch (error: RuntimeException) {
             mainExecutor.execute { resetCapture(generation, error) }
         } finally {
@@ -126,16 +130,14 @@ class IncidentEvidenceController(
         }
     }
 
-    private fun queueEvidence(photo: PersonPhoto, generation: Int) {
+    private fun queueEvidence(photo: PersonPhoto, generation: Int, capturedAt: Long, point: GeoPoint) {
         val tripId = activeTripId ?: return
-        val point = latestPoint ?: return
-        val capturedAt = System.currentTimeMillis()
         scope.launch {
             try {
                 val id = UUID.randomUUID().toString()
                 val file = File(context.filesDir, "evidence/$tripId/$id.rge")
                 cipher.encrypt(photo.bytes, file)
-                dao.saveEvidence(
+                dao.saveEvidenceFileMetadata(
                     EvidenceEntity(
                         id = id,
                         tripId = tripId,
@@ -169,5 +171,21 @@ class IncidentEvidenceController(
     private fun Bitmap.rotate(degrees: Int): Bitmap {
         if (degrees == 0) return this
         return Bitmap.createBitmap(this, 0, 0, width, height, Matrix().apply { postRotate(degrees.toFloat()) }, true)
+    }
+}
+
+internal suspend fun RouteGuardDao.saveEvidenceFileMetadata(row: EvidenceEntity) {
+    try {
+        saveEvidence(row)
+    } catch (failure: Exception) {
+        // A cancelled caller can observe failure after Room committed. Keep the file if uncertain.
+        withContext(NonCancellable) {
+            try {
+                if (getEvidence(row.id) == null) File(row.encryptedFilePath).delete()
+            } catch (cleanup: Exception) {
+                failure.addSuppressed(cleanup)
+            }
+        }
+        throw failure
     }
 }

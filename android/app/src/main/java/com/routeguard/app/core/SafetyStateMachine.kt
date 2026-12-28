@@ -177,11 +177,7 @@ class SafetyStateMachine(
             stopAnchor = null
         }
         val stopped = fix.speedMetresPerSecond?.let { it < StopSpeedMetresPerSecond }
-            ?: previousFix?.let {
-                val anchor = stopAnchor ?: fix.point.also { stopAnchor = it }
-                RouteGeometry.haversineMetres(anchor, fix.point) < StopDisplacementMetres
-            }
-            ?: false
+            ?: (RouteGeometry.haversineMetres(stopAnchor ?: fix.point, fix.point) < StopDisplacementMetres)
         stopWindow = if (stopped) {
             val current = stopWindow
             if (stopAnchor == null) stopAnchor = fix.point
@@ -302,7 +298,7 @@ class SafetyStateMachine(
                 val candidate = provisionalRecovery
                 if (candidate != null && fix.elapsedRealtimeMillis <= candidate.elapsedRealtimeMillis) return true
                 provisionalRecovery = fix
-                if (candidate == null) return true
+                if (candidate == null || hasContinuityGap(candidate, fix)) return true
                 val seconds = (fix.elapsedRealtimeMillis - candidate.elapsedRealtimeMillis) / 1_000.0
                 if (RouteGeometry.haversineMetres(candidate.point, fix.point) >
                     recoverySpeed * seconds + candidate.accuracyMetres + fix.accuracyMetres

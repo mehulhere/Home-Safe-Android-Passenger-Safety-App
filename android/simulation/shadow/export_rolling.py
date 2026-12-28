@@ -27,14 +27,18 @@ def main():
         raise ValueError("Unexpected rolling model")
     model = joblib.load(path)
     threshold = np.load(args.study / "threshold.npy").item()
-    assert threshold == 8 and model.classes_.tolist() == [0, 1]
-    assert model.n_features_in_ == 100 and len(model._predictors) == 135
+    if threshold != 8 or model.classes_.tolist() != [0, 1]:
+        raise ValueError("Unexpected rolling threshold or classes")
+    if model.n_features_in_ != 100 or len(model._predictors) != 135:
+        raise ValueError("Unexpected rolling model dimensions")
     trees = bytearray(struct.pack(">d", model._baseline_prediction.item()))
     for tree, in model._predictors:
-        assert 1 <= len(tree.nodes) <= 29
+        if not 1 <= len(tree.nodes) <= 29:
+            raise ValueError("Invalid rolling tree size")
         trees.extend(struct.pack(">B", len(tree.nodes)))
         for n in tree.nodes:
-            assert not n["is_categorical"]
+            if n["is_categorical"]:
+                raise ValueError("Categorical split unsupported")
             if n["is_leaf"]:
                 trees.extend(struct.pack(">Bd", 255, n["value"]))
             else:
@@ -44,7 +48,8 @@ def main():
     blob = struct.pack(">4sd", b"HSR1", threshold) + trees
     if args.write:
         OUTPUT.write_bytes(blob)
-    assert OUTPUT.read_bytes() == blob
+    if OUTPUT.read_bytes() != blob:
+        raise ValueError("Rolling asset mismatch")
     print(f"{len(x)} rows verified. {len(blob)} bytes. sha256 {hashlib.sha256(blob).hexdigest()}")
 
 

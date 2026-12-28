@@ -39,6 +39,7 @@ import com.routeguard.app.core.TravelEvidence
 import com.routeguard.app.core.VehicleMotionDetector
 import com.routeguard.app.data.ActiveTripEntity
 import com.routeguard.app.data.SafetyEventEntity
+import com.routeguard.app.data.requiresSosConfirmation
 import com.routeguard.app.evidence.IncidentEvidenceController
 import com.routeguard.app.field.TripRecording
 import com.routeguard.app.field.LiveFusion
@@ -78,10 +79,12 @@ class TripTrackingService : LifecycleService() {
     private var nextLocationRetryAtMillis: Long? = null
     private var alarmStartedAtEpochMillis: Long? = null
     private var manualSosActive = false
+    private var openSosControls = false
     private var lastPublishedState: SafetyState? = null
     private var lastPublishedFix: LocationFix? = null
     private var lastPublishedGpsLoss: Boolean? = null
     private var lastPublishedContactEvidence = false
+    private var lastPublishedRecording = ""
     private var lastHeartbeatAtMillis: Long? = null
     private var nextCameraRetryAtMillis = 0L
 
@@ -124,6 +127,7 @@ class TripTrackingService : LifecycleService() {
     }
 
     override fun onDestroy() {
+        locationRequestGeneration++
         stopFusion()
         TripRecording.finish()
         tickerJob?.cancel()
@@ -142,7 +146,10 @@ class TripTrackingService : LifecycleService() {
                     stopSelf()
                     return@withLock
                 }
-                if (activeTrip == null) manualSosActive = trip.manualSosActive
+                if (activeTrip == null) {
+                    manualSosActive = trip.manualSosActive
+                    openSosControls = trip.requiresSosConfirmation
+                }
                 // A manual SOS still works when the location service cannot start.
                 onTripLoaded?.invoke(trip)
                 if (activeTrip != null) return@withLock
@@ -194,6 +201,7 @@ class TripTrackingService : LifecycleService() {
                 else applySnapshot(machine.snapshot)
                 if (locationRequestGeneration == 0) requestLocationUpdates(shouldUseFastLocation(machine.snapshot))
                 startTicker()
+                if (!manualSosActive) observeManualSharing(trip)
             }
         }
     }
@@ -204,7 +212,8 @@ class TripTrackingService : LifecycleService() {
             val dao = container.database.dao()
             dao.markTrackingUnavailable(trip.id)
             val notification = alertController.notification(
-                "Trip tracking unavailable", false, trip.emergencyNumber, trip.id, manualSosActive, trip.serverTripId != null,
+                "Trip tracking unavailable", false, trip.emergencyNumber, trip.id, openSosControls, trip.serverTripId != null,
+                title = "Home Safe protection unavailable",
             )
             getSystemService(NotificationManager::class.java).notify(TrackingFailureNotificationId, notification)
         } finally {
@@ -435,13 +444,14 @@ class TripTrackingService : LifecycleService() {
         }
         val fast = shouldUseFastLocation(snapshot)
         if (nextLocationRetryAtMillis == null && fast != fastLocationMode) requestLocationUpdates(fast)
-        if (stateChanged || lastPublishedGpsLoss != gpsHealthMonitor.signalLost ||
+        val trackingChanged = stateChanged || lastPublishedGpsLoss != gpsHealthMonitor.signalLost ||
             lastPublishedContactEvidence != contacts.eligible
-        ) {
+        val recording = recordingSuffix()
+        if (trackingChanged || lastPublishedRecording != recording) {
             lastPublishedContactEvidence = contacts.eligible
             lastPublishedState = snapshot.state
             lastPublishedGpsLoss = gpsHealthMonitor.signalLost
-            updateNotification(trip, snapshot.state)
+            updateNotification(trip, snapshot.state, recording, recordingOnly = !trackingChanged)
         }
         if (snapshot.effects.isNotEmpty()) {
             snapshot.latestFix?.let { recordEvent(snapshot.state.name, it) }
@@ -526,18 +536,58 @@ class TripTrackingService : LifecycleService() {
             }
             val flag = AlertDeliveryWorker.alertFlag(stage, manual = false)
             if ((savedTrip.submittedAlerts or savedTrip.unconfirmedAlerts) and flag != 0) return@launch
-            AlertDeliveryWorker.enqueue(
-                this@TripTrackingService, trip.id, stage, fix?.point?.latitude ?: savedTrip.latestLatitude,
-                fix?.point?.longitude ?: savedTrip.latestLongitude,
-                locationAtMillis = fix?.recordedAtEpochMillis ?: savedTrip.latestFixAtEpochMillis,
-            )
+            requestedStages.awaitAutomaticEnqueue(stage) {
+                AlertDeliveryWorker.enqueue(
+                    this@TripTrackingService, trip.id, stage, fix?.point?.latitude ?: savedTrip.latestLatitude,
+                    fix?.point?.longitude ?: savedTrip.latestLongitude,
+                    locationAtMillis = fix?.recordedAtEpochMillis ?: savedTrip.latestFixAtEpochMillis,
+                )
+            }
+        }
+    }
+
+    private fun observeManualSharing(trip: ActiveTripEntity) {
+        lifecycleScope.launch {
+            val activated = try {
+                container.database.dao().observeActiveTrip().awaitManualSharing(trip)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                Log.w(Tag, "Could not observe SOS sharing")
+                return@launch
+            }
+            if (!activated) return@launch
+            // Let a local send finish its existing first-fix handling before reconciling.
+            startupMutex.withLock {
+                if (manualSosActive || activeTrip?.id != trip.id) return@withLock
+                manualSosActive = true
+                openSosControls = true
+                refreshSosNotification(trip)
+            }
+        }
+    }
+
+    private fun refreshSosNotification(trip: ActiveTripEntity) {
+        try {
+            stateMachine?.snapshot?.let { updateNotification(trip, it.state, recordingOnly = true) }
+        } catch (error: CancellationException) {
+            throw error
+        } catch (_: RuntimeException) {
+            Log.w(Tag, "Could not refresh SOS notification controls")
         }
     }
 
     private suspend fun sendManualAlert(trip: ActiveTripEntity, requestId: String, repeatConfirmed: Boolean) {
         if (trip.serverTripId == null) return
         val fix = latestFix
-        if (!AlertDeliveryWorker.enqueueManualSos(this, trip.id, requestId, repeatConfirmed, fix)) return
+        val accepted = AlertDeliveryWorker.enqueueManualSos(this, trip.id, requestId, repeatConfirmed, fix)
+        // A rejected or duplicate request must go through the controls without starting sharing.
+        val refreshControls = !openSosControls
+        openSosControls = true
+        if (!accepted) {
+            if (refreshControls && activeTrip != null) refreshSosNotification(trip)
+            return
+        }
         if (manualSosActive) return
         manualSosActive = true
         if (fix != null && lastHeartbeatAtMillis != fix.elapsedRealtimeMillis &&
@@ -586,11 +636,29 @@ class TripTrackingService : LifecycleService() {
         }
     }
 
-    private fun updateNotification(trip: ActiveTripEntity, state: SafetyState) {
-        getSystemService(NotificationManager::class.java).notify(NotificationId, trackingNotification(trip, state))
+    private fun updateNotification(
+        trip: ActiveTripEntity,
+        state: SafetyState,
+        recording: String = recordingSuffix(),
+        recordingOnly: Boolean = false,
+    ) {
+        val notification = trackingNotification(trip, state, recording, recordingOnly)
+        getSystemService(NotificationManager::class.java).notify(NotificationId, notification)
+        lastPublishedRecording = recording
     }
 
-    private fun trackingNotification(trip: ActiveTripEntity, state: SafetyState): android.app.Notification {
+    private fun recordingSuffix() = when {
+        !TripRecording.active -> ""
+        TripRecording.error != null -> " · Recording issue"
+        else -> " · Recording"
+    }
+
+    private fun trackingNotification(
+        trip: ActiveTripEntity,
+        state: SafetyState,
+        recording: String = recordingSuffix(),
+        recordingOnly: Boolean = false,
+    ): android.app.Notification {
         val stateText = when (state) {
             SafetyState.ArmedOnRoute -> if (manualSosActive) "SOS location sharing active" else "Monitoring route to ${trip.destinationLabel}"
             SafetyState.SuspectedDeviation -> "Checking a possible route deviation"
@@ -606,12 +674,13 @@ class TripTrackingService : LifecycleService() {
                 append(stateText)
                 if (trip.serverTripId == null) append(" · SMS unavailable")
                 else if (state.isIncident && !contacts.eligible) append(" · Automatic messages held")
-                if (TripRecording.active) append(if (TripRecording.error == null) " · Recording" else " · Recording issue")
+                append(recording)
             },
             alarm = state.isIncident,
+            recordingOnly = recordingOnly,
             emergencyNumber = trip.emergencyNumber,
             tripId = trip.id,
-            manualSosActive = manualSosActive,
+            manualSosActive = openSosControls,
             contactAlerts = trip.serverTripId != null,
         )
     }

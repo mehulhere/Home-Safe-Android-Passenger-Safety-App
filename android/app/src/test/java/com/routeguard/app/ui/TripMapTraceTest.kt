@@ -66,7 +66,7 @@ class TripMapTraceTest {
     @Test fun longDetoursRetainOnlyRecentFixes() {
         var trace = TripMapTrace()
         for (index in 0..300) trace = trace.advance(GeoPoint(28.5, 77.0 + index * .001), true)
-        assertThat(trace.deviation).hasSize(90)
+        assertThat(trace.deviation).isEqualTo((211..300).map { GeoPoint(28.5, 77.0 + it * .001) })
         assertThat(trace.deviation.last()).isEqualTo(trace.position)
     }
 }

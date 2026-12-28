@@ -46,7 +46,7 @@ class AlertDeliveryWorkerTest {
         statusCheck(app, attempt = 0, requestId = "second-request")
 
         assertThat(keys).containsExactly("trip:emergency:manual:first-request", "trip:emergency:manual:second-request")
-        assertThat(container.database.dao().getTrip("trip")?.failedAlerts).isNotEqualTo(0)
+        assertThat(requireNotNull(container.database.dao().getTrip("trip")).failedAlerts).isEqualTo(8)
     }
 
     @Test

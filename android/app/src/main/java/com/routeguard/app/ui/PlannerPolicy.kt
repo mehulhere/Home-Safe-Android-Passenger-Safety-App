@@ -1,5 +1,6 @@
 package com.routeguard.app.ui
 
+import com.routeguard.app.core.RouteGeometry
 import java.util.Locale
 import kotlin.math.roundToLong
 
@@ -35,6 +36,13 @@ object PlannerPolicy {
             contactName = normalizedContactName,
             contactPhone = normalizedContactPhone,
         )
+    }
+
+    internal fun hasRouteSegment(encoded: String): Boolean = try {
+        val points = RouteGeometry.decodePolyline(encoded)
+        points.any { it != points.first() }
+    } catch (_: IllegalArgumentException) {
+        false
     }
 
     fun canAddWaypoint(hasDestination: Boolean, waypointCount: Int): Boolean =

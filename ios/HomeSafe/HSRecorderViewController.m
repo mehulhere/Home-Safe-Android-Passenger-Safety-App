@@ -18,7 +18,7 @@
     NSString *_notice, *_reference;
     NSArray *_saved;
     NSMutableArray<CLLocation *> *_trace;
-    BOOL _consent, _high, _pending;
+    BOOL _consent, _high, _pending, _sensorLimitReached;
     NSInteger _lastCheckpoint;
     NSTimeInterval _latestFix;
     CGFloat _top;
@@ -242,7 +242,12 @@
 
 - (void)mark:(UIButton *)button {
     if (!_drive) return;
+    NSUInteger before = _drive.markers;
     [_drive mark:button.accessibilityIdentifier];
+    if (_drive.markers == before) {
+        _marked.text = @"Could not save marker.";
+        return;
+    }
     _marked.text = [NSString stringWithFormat:@"Marked %lu · %@", (unsigned long)_drive.markers, button.configuration.title];
 }
 
@@ -255,7 +260,7 @@
         [self render];
         return;
     }
-    if (_drive) { [self finish:NO]; return; }
+    if (_drive) { _notice = nil; [self finish:NO]; return; }
     if (_pending) {
         _pending = NO;
         _gps.delegate = nil; _gps = nil;
@@ -304,6 +309,7 @@
     }
     _reference = nil;
     _trace = [NSMutableArray array];
+    _sensorLimitReached = NO;
     _lastCheckpoint = 0;
     _latestFix = -1;
     manager.desiredAccuracy = kCLLocationAccuracyBestForNavigation;
@@ -357,9 +363,9 @@
     if (!_drive) return;
     if (_drive.failed) { [self finish:YES]; return; }
     if (_drive.duration >= 8*3600) { _notice = @"Saved at the eight-hour limit."; [self finish:NO]; return; }
-    if (_high && !_drive.highFidelity) {
+    if (_high && !_sensorLimitReached && !_drive.highFidelity) {
         [_drive stopMotion]; [_gps stopUpdatingHeading];
-        _high = NO;
+        _sensorLimitReached = YES;
         _notice = @"Sensor limit reached. GPS recording continues.";
         [self render];
     }
@@ -383,7 +389,6 @@
     _drive = nil;
     _trace = nil;
     if (!saved) _notice = @"Storage error. Recording may be incomplete.";
-    else if (!interrupted) _notice = nil;
     [self render];
     [self showLibrary:identifier];
 }

@@ -124,6 +124,9 @@ static NSString *descriptionFor(NSArray *options, NSString *key) {
         NSDictionary *drive = _saved[index.row];
         NSString *type = [drive[@"interrupted"] boolValue] ? @"Interrupted" :
             [drive[@"highFidelity"] boolValue] ? @"High fidelity" : @"Standard GPS";
+        NSString *status = drive[@"shadow"][@"status"];
+        if (![drive[@"interrupted"] boolValue] && ([status isEqual:@"opted_out"] || [status isEqual:@"size_limit"]))
+            type = @"Partial high fidelity";
         NSString *summary = [NSString stringWithFormat:@"%@ · %@ · %@ fixes", duration(drive),type,drive[@"report"][@"samples"]];
         if ([drive[@"protectedTrip"] boolValue]) summary = [@"Protected · " stringByAppendingString:summary];
         return HSRow(table,dateTitle(drive),summary,@"car.fill",[@"view-" stringByAppendingString:drive[@"id"]]);
@@ -197,6 +200,7 @@ static NSString *descriptionFor(NSArray *options, NSString *key) {
 }
 
 - (void)exportFiles {
+    _notice = nil;
     _exporting = YES;
     self.navigationItem.hidesBackButton = YES;
     [self refresh];

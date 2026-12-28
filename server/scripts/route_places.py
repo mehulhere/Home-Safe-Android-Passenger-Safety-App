@@ -12,8 +12,11 @@ def distance_km(a, b):
     city_lat, city_lon = map(float, b[3:5])
     return math.hypot(lat - city_lat, (lon - city_lon) * math.cos(math.radians(lat))) * 111.2
 
-def enrich(rows):
-    cities = [r for r in rows if r[2].split(',')[0] == 'city']
+def read_rows(source):
+    for line in source:
+        yield line.rstrip('\n').split('\t')
+
+def enrich(rows, cities):
     router = http.client.HTTPConnection('127.0.0.1', 5087, timeout=5)
     for row in rows:
         _, name, context, lat, lon, rank, search = row
@@ -52,6 +55,8 @@ def enrich(rows):
 
 if __name__ == '__main__':
     with open(sys.argv[1], encoding='utf-8') as source:
-        rows = [line.rstrip('\n').split('\t') for line in source]
-    for place in enrich(rows):
-        print(*place, sep='\t')
+        # Later cities can match earlier places. Keep only cities between passes.
+        cities = [r for r in read_rows(source) if r[2].split(',')[0] == 'city']
+        source.seek(0)
+        for place in enrich(read_rows(source), cities):
+            print(*place, sep='\t')

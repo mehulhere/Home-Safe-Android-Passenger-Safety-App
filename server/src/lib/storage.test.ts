@@ -10,6 +10,8 @@ vi.mock("@aws-sdk/client-s3", () => ({
 }));
 vi.mock("@aws-sdk/s3-request-presigner", () => ({ getSignedUrl: mocks.signedUrl }));
 
+import { DeleteObjectCommand } from "@aws-sdk/client-s3";
+import { env } from "./env";
 import { uploadedEvidenceUrl, createEvidenceReadUrl, createEvidenceUploadUrl, deleteEvidenceObject } from "./storage";
 
 describe("evidence object storage", () => {
@@ -45,6 +47,7 @@ describe("evidence object storage", () => {
     mocks.send.mockResolvedValue({});
     await deleteEvidenceObject("trips/one/photo.jpg");
     expect(mocks.send).toHaveBeenCalledOnce();
-    expect(mocks.send.mock.calls[0][0].input).toMatchObject({ Key: "trips/one/photo.jpg" });
+    expect(mocks.send.mock.calls[0][0]).toBeInstanceOf(DeleteObjectCommand);
+    expect(mocks.send.mock.calls[0][0].input).toMatchObject({ Bucket: env.S3_BUCKET, Key: "trips/one/photo.jpg" });
   });
 });

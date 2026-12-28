@@ -41,6 +41,7 @@ static HSMotionReading run(HSMotionModel *model, enum Mode mode, double turn, do
         HSObservation status=HSDetectorUpdateReceived(gps,p,5,speed,course,t,received);
         assert(status.accepted && fabs(status.lateral-y)<.01);
         if (mode==Ambiguous && i==20) status.ambiguous=true;
+        last=angle;
         if (mode==Sparse && i%2) continue;
         reading=HSCheckLocation(check,status,p,t,received,5,speed,.5,course,mode==BadCourse ? -1 : 3);
         if (i==10 && (mode==Passenger || mode==Jolt || mode==QuickSpin)) assert(reading.handling);
@@ -48,7 +49,6 @@ static HSMotionReading run(HSMotionModel *model, enum Mode mode, double turn, do
         if (i<20) assert(!reading.confirmed);
         // This short parallel exit stays inside the ordinary corridor.
         if (fabs(y)<34 && i==20) assert(!HSDetectorTick(gps,received).alarm);
-        last=angle;
     }
     HSCheckDestroy(check);
     HSDetectorDestroy(gps);

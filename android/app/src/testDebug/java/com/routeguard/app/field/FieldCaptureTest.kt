@@ -48,6 +48,8 @@ class FieldCaptureTest {
         val pm = app.packageManager
         val provider = pm.getProviderInfo(ComponentName(app, FieldProcessProvider::class.java), 0)
         val activity = pm.getActivityInfo(ComponentName(app, FieldTestActivity::class.java), 0)
+        val recorder = pm.getServiceInfo(ComponentName(app, FieldRecorderService::class.java), 0)
+        assertThat(recorder.processName).isEqualTo(activity.processName)
         assertThat(provider.exported).isFalse()
         assertThat(activity.processName).isEqualTo("${app.packageName}:field")
         assertThat(activity.processName).isEqualTo(provider.processName)

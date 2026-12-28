@@ -9,6 +9,7 @@ import { GET as readAlert, POST as createAlert } from "@/app/api/v1/trips/[tripI
 import { POST as presignEvidence } from "@/app/api/v1/trips/[tripId]/evidence/presign/route";
 import { POST as recordEvent } from "@/app/api/v1/trips/[tripId]/events/route";
 import { sql } from "@/src/lib/db";
+import { requireOwnedTrip } from "@/src/lib/trips";
 import { claimJobs, processJob } from "@/src/worker/alert-worker";
 
 describe("database-backed safety lifecycle", () => {
@@ -71,9 +72,11 @@ describe("database-backed safety lifecycle", () => {
     expect(firstTripResponse.status).toBe(201);
     const trip = await firstTripResponse.json() as { tripId: string; shareToken: string };
 
+    await expect(requireOwnedTrip(trip.tripId, randomUUID())).rejects.toMatchObject({ status: 404 });
+
     const changedTripResponse = await createTrip(authenticatedRequest("/api/v1/trips", device.token, {
       ...tripBody,
-      contacts: [{ ...tripBody.contacts[0], receivesEarlyWarning: false }],
+      contacts: [{ ...tripBody.contacts[0], receivesEarlyWarning: false }, tripBody.contacts[1]],
     }));
     expect(changedTripResponse.status).toBe(409);
     const changedDestination = await createTrip(authenticatedRequest("/api/v1/trips", device.token, {
@@ -184,7 +187,7 @@ describe("database-backed safety lifecycle", () => {
     expect(jobs).toHaveLength(1);
     expect(await jobStatus(alertBody.idempotencyKey)).toEqual({ status: "processing" });
     expect(jobs[0].message_body).toContain("Asha");
-    expect(jobs[0].message_body).toContain("Home");
+    expect(jobs[0].message_body).toContain("Trip destination: Home.");
     expect(jobs[0].message_body).toContain("q=28.64,77.21");
     await recordEvent(authenticatedRequest(eventPath, device.token, {
       ...eventBody(), occurredAt: "2026-08-17T16:34:00.000Z", latitude: 28.66,
@@ -274,15 +277,28 @@ describe("database-backed safety lifecycle", () => {
       const duplicate = await createAlert(authenticatedRequest("/alerts", device.token, alertBody), context(trip.tripId));
       expect(duplicate.status).toBe(202);
     }
-    await sql`update alert_jobs set status = 'failed', attempts = 5, last_error = 'offline',
-      provider_result = null, sent_at = null where id = ${emergencyJob.id}`;
+    // Simulate a final claim interrupted after one recipient was recorded.
+    const [interrupted] = await sql`update alert_jobs set status = 'processing', attempts = 5,
+      locked_at = now() - interval '3 minutes', provider_result = provider_result - 1, sent_at = null
+      where id = ${emergencyJob.id} returning provider_result`;
+    expect(interrupted.provider_result).toHaveLength(1);
+    expect(await claimJobs()).toHaveLength(0);
     expect(await jobStatus(`${trip.tripId}:emergency`)).toEqual({ status: "failed" });
     const requeued = await createAlert(authenticatedRequest("/alerts", device.token, {
       stage: "emergency", idempotencyKey: `${trip.tripId}:emergency`, localTime: "10:10 PM IST",
       latitude: 28.7, longitude: 77.1, locationAt: "2026-08-17T16:40:00.000Z",
     }), context(trip.tripId));
     expect(requeued.status).toBe(202);
-    expect((await claimJobs())[0]).toMatchObject({ id: emergencyJob.id, attempts: 0 });
+    expect((await claimJobs())[0]).toMatchObject({
+      id: emergencyJob.id, attempts: 0, provider_result: interrupted.provider_result,
+    });
+    expect(await claimJobs()).toHaveLength(0);
+    await sql`update alert_jobs set locked_at = now() - interval '3 minutes' where id = ${emergencyJob.id}`;
+    expect((await claimJobs())[0]).toMatchObject({
+      id: emergencyJob.id, attempts: 1, provider_result: interrupted.provider_result,
+    });
+    const [reclaimed] = await sql`select status, attempts, locked_at from alert_jobs where id = ${emergencyJob.id}`;
+    expect(reclaimed).toMatchObject({ status: "processing", attempts: 2, locked_at: expect.any(Date) });
     expect((await sql`select latest_latitude from trips where id = ${trip.tripId}`)[0].latest_latitude).toBe(28.7);
 
     await recordEvent(authenticatedRequest(eventPath, device.token, {

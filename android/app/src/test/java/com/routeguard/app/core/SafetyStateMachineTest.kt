@@ -108,19 +108,19 @@ class SafetyStateMachineTest {
         val accepted = fix(at = 1_000, longitude = 77.2090)
         machine.accept(accepted)
 
-        assertThat(machine.accept(fix(at = 1_000, longitude = 78.0)).latestFix).isEqualTo(accepted)
+        assertThat(machine.accept(fix(at = 1_000, longitude = 77.20901)).latestFix).isEqualTo(accepted)
         assertThat(machine.accept(fix(at = 2_000, longitude = 78.0)).latestFix).isEqualTo(accepted)
         assertThat(machine.snapshot.state).isEqualTo(SafetyState.ArmedOnRoute)
     }
 
     @Test
     fun exactlyOnCorridorBoundaryRemainsOnRoute() {
-        val machine = SafetyStateMachine(route)
-        val latitudeOffset = 35.0 / 111_195.0
+        val machine = SafetyStateMachine(listOf(GeoPoint(0.0, 0.0), GeoPoint(0.0, .01)))
+        val latitudeOffset = Math.toDegrees(35.0 / 6_371_000.0)
 
         machine.accept(
             LocationFix(
-                point = GeoPoint(28.6145, 77.2090 + latitudeOffset),
+                point = GeoPoint(latitudeOffset, .005),
                 elapsedRealtimeMillis = 0,
                 accuracyMetres = 0.0,
                 speedMetresPerSecond = 8.0,
@@ -128,6 +128,7 @@ class SafetyStateMachineTest {
             ),
         )
 
+        assertThat(machine.snapshot.distanceFromRouteMetres).isWithin(1e-9).of(35.0)
         assertThat(machine.snapshot.state).isEqualTo(SafetyState.ArmedOnRoute)
     }
 
@@ -329,6 +330,34 @@ class SafetyStateMachineTest {
         assertThat(machine.accept(fix(41_000, 77.21, speedMps = null)).state).isEqualTo(SafetyState.StoppedAfterAlarm)
         assertThat(machine.accept(fix(42_000, 77.2102, speedMps = null)).effects).contains(SafetyEffect.StartAlarm)
         assertThat(machine.tick(42_000, false).effects).contains(SafetyEffect.SendEmergencyAlert)
+    }
+
+    @Test
+    fun firstFreshSpeedlessFixAnchorsTheRestoredAlarmStopWindow() {
+        val machine = SafetyStateMachine(route)
+        machine.restoreIncident(SafetyState.FinalWarning, 1_000, 12_000, null)
+        fun sample(at: Long) = machine.accept(fix(at, 77.21, speedMps = null))
+        assertThat(sample(11_999).latestFix).isNull()
+        assertThat(sample(12_000).stoppedDurationMillis).isEqualTo(0)
+        assertThat(sample(16_999).state).isEqualTo(SafetyState.FinalWarning)
+        val stopped = sample(17_000)
+        assertThat(stopped.stoppedDurationMillis).isEqualTo(5_000)
+        assertThat(stopped.state).isEqualTo(SafetyState.StoppedAfterAlarm)
+        assertThat(stopped.effects).containsExactly(SafetyEffect.AnnounceVehicleStopped)
+    }
+
+    @Test
+    fun anotherOutageRestartsDistantRecoveryCorroboration() {
+        val machine = SafetyStateMachine(route)
+        val trusted = fix(1_000, 77.2090)
+        machine.accept(trusted)
+        assertThat(machine.accept(fix(11_000, 77.2140)).latestFix).isSameInstanceAs(trusted)
+        val replacement = fix(16_001, 77.2160)
+        assertThat(machine.accept(replacement).latestFix).isSameInstanceAs(trusted)
+        assertThat(machine.accept(fix(16_000, 77.2160)).latestFix).isSameInstanceAs(trusted)
+        val coherent = fix(21_001, 77.2161)
+        assertThat(machine.accept(coherent).latestFix).isSameInstanceAs(coherent)
+        assertThat(machine.snapshot.deviationStartedAtMillis).isEqualTo(21_001)
     }
 
     private fun confirmedMachine(): SafetyStateMachine {

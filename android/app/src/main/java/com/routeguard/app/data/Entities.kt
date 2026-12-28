@@ -67,6 +67,10 @@ data class ActiveTripEntity(
     @ColumnInfo(defaultValue = "0") val unsupportedAlerts: Int = 0,
 )
 
+// A local enqueue failure requires a fresh confirmation without enabling location sharing.
+internal val ActiveTripEntity.requiresSosConfirmation: Boolean
+    get() = manualSosActive || (failedAlerts or unconfirmedAlerts) and 8 != 0
+
 @Entity(tableName = "manual_sos_status", indices = [Index("tripId")])
 data class ManualSosStatusEntity(
     @PrimaryKey val requestId: String,

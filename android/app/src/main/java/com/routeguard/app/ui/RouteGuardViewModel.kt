@@ -59,6 +59,15 @@ data class PlannerState(
     val setupError: String? = null,
     val error: String? = null,
 ) {
+    internal fun clearDestination() = if (startingTrip) this else copy(
+        destination = null, waypoints = emptyList(), placeResults = emptyList(),
+        routes = emptyList(), selectedRouteIndex = 0, searching = false, loadingRoute = false, error = null,
+    )
+
+    internal fun selectRoute(index: Int) =
+        if (!startingTrip && PlannerPolicy.isRouteSelectionValid(index, routes.size)) copy(selectedRouteIndex = index)
+        else this
+
     val busy: Boolean get() = searching || loadingRoute || startingTrip || locatingOrigin
 }
 
@@ -195,8 +204,16 @@ class RouteGuardViewModel(application: Application) : AndroidViewModel(applicati
         SystemClock.elapsedRealtime() - it in 0..PlannerOriginMaxAgeMillis
     } == true
 
+    fun editDestination() {
+        if (_planner.value.startingTrip) return
+        searchJob?.cancel()
+        routeJob?.cancel()
+        _planner.value = _planner.value.clearDestination()
+    }
+
     fun searchPlaces(query: String) {
         if (_planner.value.searching || _planner.value.startingTrip) return
+        if (query != _planner.value.destination?.displayName?.text) editDestination()
         val normalizedQuery = query.trim()
         if (normalizedQuery.length < 2) return updateError("Enter at least two characters")
         _planner.value = _planner.value.copy(searching = true, placeResults = emptyList(), error = null)
@@ -211,7 +228,8 @@ class RouteGuardViewModel(application: Application) : AndroidViewModel(applicati
                 }
                 .onFailure {
                     ensureActive()
-                    updateError(planningError(it))
+                    val invalidQuery = BuildConfig.LOCAL_ALERTS_ONLY && it is retrofit2.HttpException && it.code() == 400
+                    updateError(if (invalidQuery) "Enter a valid place name of 2 to 200 characters" else planningError(it))
                 }
             _planner.value = _planner.value.copy(searching = false)
         }
@@ -238,9 +256,7 @@ class RouteGuardViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun selectRoute(index: Int) {
-        if (PlannerPolicy.isRouteSelectionValid(index, _planner.value.routes.size)) {
-            _planner.value = _planner.value.copy(selectedRouteIndex = index)
-        }
+        _planner.value = _planner.value.selectRoute(index)
     }
 
     fun beginTrip() {
@@ -330,7 +346,7 @@ class RouteGuardViewModel(application: Application) : AndroidViewModel(applicati
             runCatching {
                 val routes = repository.computeRoutes(origin, destination.location, state.waypoints)
                 val validRoutes = routes.filter { route ->
-                    runCatching { routePoints(route).isNotEmpty() }.getOrDefault(false)
+                    PlannerPolicy.hasRouteSegment(route.polyline.encodedPolyline)
                 }
                 check(routes.isEmpty() || validRoutes.isNotEmpty()) { "The route service returned an invalid route" }
                 validRoutes

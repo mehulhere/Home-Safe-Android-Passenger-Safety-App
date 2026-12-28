@@ -1,10 +1,32 @@
 package com.routeguard.app.ui
 
 import com.google.common.truth.Truth.assertThat
+import com.routeguard.app.network.*
 import org.junit.Test
 import org.junit.Assert.assertThrows
 
 class PlannerPolicyTest {
+    @Test fun routePreviewRequiresTwoDistinctDecodedPositions() {
+        for (invalid in listOf("", "_", "??", "????")) {
+            assertThat(PlannerPolicy.hasRouteSegment(invalid)).isFalse()
+        }
+        assertThat(PlannerPolicy.hasRouteSegment("?????A")).isTrue()
+    }
+
+    @Test fun destinationEditsClearOldChoicesButRegistrationFreezesTheSelectedRoute() {
+        val point = CoordinateDto(0.0, 0.0)
+        val route = RouteDto(distanceMeters = 1, duration = "1s", polyline = EncodedPolylineDto("???A"))
+        val place = PlaceDto("test", LocalizedTextDto("Test"), location = point)
+        val state = PlannerState(origin = point, destination = place, waypoints = listOf(point),
+            routes = listOf(route, route.copy(description = "Alternative")), placeResults = listOf(place),
+            selectedRouteIndex = 1, loadingRoute = true)
+        assertThat(state.clearDestination()).isEqualTo(PlannerState(origin = point))
+        assertThat(state.selectRoute(0).selectedRouteIndex).isEqualTo(0)
+        val pending = state.copy(loadingRoute = false, startingTrip = true)
+        assertThat(pending.selectRoute(0)).isEqualTo(pending)
+        assertThat(pending.clearDestination()).isEqualTo(pending)
+    }
+
     @Test
     fun `setup is normalized before it is stored`() {
         val setup = PlannerPolicy.validateSetup("  Asha  ", " in ", "  Mehul ", " +919876543210 ")

@@ -16,9 +16,10 @@ export function requestIp(request: NextRequest | Request) {
 }
 
 export function enforceRateLimit(key: string, limit: number, windowMillis: number, now = Date.now()) {
-  compact(now);
   const bucket = buckets.get(key);
   if (!bucket || bucket.resetsAt <= now) {
+    if (bucket) buckets.delete(key);
+    compact(now);
     buckets.set(key, { count: 1, resetsAt: now + windowMillis });
     return;
   }

@@ -45,7 +45,7 @@ internal fun DriveReview(info: RecordingInfo, refresh: () -> Unit) {
     val scope = rememberCoroutineScope()
     var expanded by remember(info.id) { mutableStateOf(false) }
     var failure by remember(info.id) { mutableStateOf(false) }
-    fun save(placement: Placement, label: TripLabel) {
+    fun save(placement: Placement? = null, label: TripLabel? = null) {
         scope.launch {
             failure = !runCatching {
                 withContext(TripRecording.io) {
@@ -60,7 +60,7 @@ internal fun DriveReview(info: RecordingInfo, refresh: () -> Unit) {
         OutlinedButton({ expanded = true }, Modifier.fillMaxWidth()) { Text("Phone placement · ${info.placement.title}  ▾") }
         DropdownMenu(expanded, { expanded = false }) {
             Placement.entries.forEach { place ->
-                DropdownMenuItem(text = { Text(place.title) }, onClick = { expanded = false; save(place, info.label) })
+                DropdownMenuItem(text = { Text(place.title) }, onClick = { expanded = false; save(placement = place) })
             }
         }
     }
@@ -71,7 +71,7 @@ internal fun DriveReview(info: RecordingInfo, refresh: () -> Unit) {
             OutlinedButton({ menu = true }, Modifier.fillMaxWidth()) { Text("Drive · ${names[info.label.ordinal]}  ▾") }
             DropdownMenu(menu, { menu = false }) {
                 TripLabel.entries.forEach { label ->
-                    DropdownMenuItem(text = { Text(names[label.ordinal]) }, onClick = { menu = false; save(info.placement, label) })
+                    DropdownMenuItem(text = { Text(names[label.ordinal]) }, onClick = { menu = false; save(label = label) })
                 }
             }
         }
